@@ -8,7 +8,7 @@
                         :key="status"
                         class="schedule-status-summary"
                     >
-                        <span class="schedule-status-dot" :style="getStatusDotStyle(status)" />
+                        <span class="schedule-status-dot" :class="'appointment-status-' + status.toLowerCase()" />
                         {{ status }}
                         <strong class="schedule-status-count">{{ countAppointmentsByStatus(status) }}</strong>
                     </span>
@@ -28,16 +28,20 @@
                 <span v-if="loading || detailsLoading">Carregando agenda...</span>
                 <span v-else-if="loadError" role="alert">{{ loadError }} <Button label="Tentar novamente" text @click="loadAppointments" /></span>
                 <span v-else-if="!appointments.length">Nenhum atendimento neste período.</span>
-                <span v-else>Atendimentos do período exibido.</span>
             </div>
             <div class="schedule-calendar-wrapper flex-1 min-h-0 p-4">
                 <FullCalendar :options="calendarOptions">
                     <template #eventContent="slotProps">
-                        <div class="schedule-event-content">
-                            <span class="schedule-event-marker" :style="getStatusDotStyle(slotProps.event.extendedProps.status)" />
+                        <div class="schedule-event-content"
+                            :class="{ 'schedule-event-compact': slotProps.isShort }"
+                            :title="[slotProps.event.title, slotProps.timeText, slotProps.event.extendedProps.status].join(' · ')">
+                            <span v-if="slotProps.view.type === 'dayGridMonth' || slotProps.view.type === 'listWeek'"
+                                class="schedule-status-dot self-center"
+                                :class="'appointment-status-' + slotProps.event.extendedProps.status.toLowerCase()"
+                                aria-hidden="true" />
                             <div class="schedule-event-details">
-                                <span class="schedule-event-time">{{ slotProps.timeText }} {{ slotProps.event.extendedProps.status }}</span>
                                 <strong>{{ slotProps.event.title }}</strong>
+                                <span class="schedule-event-time">{{ slotProps.timeText }} · {{ slotProps.event.extendedProps.status }}</span>
                             </div>
                         </div>
                     </template>
@@ -52,7 +56,7 @@
             <div class="app-dialog-section">
                 <p>Deseja cancelar o atendimento <strong>{{ appointmentToDelete.code }}</strong> de <strong>{{ appointmentToDelete.patientName }}</strong>?</p>
                 <p>{{ new Date(appointmentToDelete.start).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) }}</p>
-                <p>O atendimento continuará na agenda com status Cancelado.</p>
+                <p>O atendimento será removido da Agenda.</p>
             </div>
         </div>
         <template #footer><Button label="Voltar" text :disabled="mutationPending" @click="appointmentToDelete = null" /><Button label="Cancelar atendimento" icon="pi pi-trash" severity="danger" :loading="mutationPending" :disabled="mutationPending" @click="deleteSelectedAppointment" /></template>
@@ -62,7 +66,7 @@
     <Dialog :draggable="false" v-model:visible="appointmentDialogVisible" :style="{ width: '1180px' }" :header="appointmentDialogTitle" :modal="true" :closable="!saving" :closeOnEscape="!saving" class="app-dialog p-fluid">
         <div class="app-dialog-body app-dialog-section">
             <AppDetailSummary v-if="dialogMode === 'edit'" :label="'Atendimento ' + currentAppointment.code" :title="currentAppointment.patientName" icon="pi-calendar" :status="currentAppointment.status" :items="[{ label: 'CPF', value: currentAppointment.patientCpf }]" />
-            <p v-if="currentAppointment.status === 'Realizado'" class="text-sm text-[var(--p-surface-600)]">Atendimento realizado. A conta está disponível no Faturamento; os dados deste atendimento são somente para consulta.</p>
+            <p v-if="currentAppointment.status === 'Realizado'" class="text-sm text-[var(--p-surface-600)]">Atendimento realizado, a conta está disponível no Faturamento.</p>
             <fieldset :disabled="saving || currentAppointment.status === 'Realizado'" :inert="currentAppointment.status === 'Realizado'" class="border-0 p-0 m-0 min-w-0 app-dialog-section">
             <AppDetailSection title="Informações gerais" icon="pi-info-circle">
                         <div class="grid grid-cols-12 gap-4 pt-2">
@@ -339,7 +343,7 @@ interface ScheduleMenuItem {
 }
 
 const editableStatusOptions: AppointmentStatus[] = ['Pendente', 'Confirmado'];
-const statusOptions: AppointmentStatus[] = ['Pendente', 'Confirmado', 'Realizado', 'Cancelado'];
+const statusOptions: AppointmentStatus[] = ['Pendente', 'Confirmado', 'Realizado'];
 const appointmentToDelete = ref<Appointment | null>(null);
 const clinicTimeZone = import.meta.env.VITE_CLINIC_TIMEZONE || 'America/Sao_Paulo';
 const toast = useToast();
@@ -357,7 +361,7 @@ const fromApi = (item: ApiAppointment): Appointment => ({
     ...item,
     id: String(item.id),
     patientCpf: item.patientCpf ?? '',
-    status: statusOptions.find(status => apiStatuses[status] === item.status) ?? 'Pendente',
+    status: item.status === 'CANCELADO' ? 'Cancelado' : statusOptions.find(status => apiStatuses[status] === item.status) ?? 'Pendente',
     procedures: item.procedures.map((procedure, index) => ({
         ...procedure,
         rowKey: String(item.id) + '-item-' + index,
@@ -382,7 +386,7 @@ const loadAppointments = async () => {
     loadError.value = '';
     try {
         const items = await AppointmentService.list(visibleRange.start, visibleRange.end, controller.signal);
-        if (!controller.signal.aborted) appointments.value = items.map(fromApi);
+        if (!controller.signal.aborted) appointments.value = items.filter(item => item.status !== 'CANCELADO').map(fromApi);
         return true;
     } catch (error) {
         if (axios.isCancel(error) || controller.signal.aborted) return true;
@@ -455,7 +459,9 @@ const calendarEvents = computed<EventInput[]>(() => appointments.value.map(appoi
     start: appointment.start,
     end: appointment.end,
     editable: appointment.status !== 'Realizado' && !mutationPending.value && !saving.value,
-    classNames: [`schedule-event-${appointment.status.toLowerCase()}`],
+    className: 'schedule-appointment',
+    color: `var(--appointment-${appointment.status.toLowerCase()})`,
+    contrastColor: ['Pendente', 'Confirmado'].includes(appointment.status) ? '#17212b' : '#ffffff',
     extendedProps: {
         code: appointment.code,
         status: appointment.status
@@ -473,16 +479,23 @@ const calendarOptions = computed<CalendarOptions>(() => ({
         appointments.value = [];
         void loadAppointments();
     },
-    initialView: 'timeGridWeek',
+    initialView: typeof window !== 'undefined' && window.matchMedia?.('(max-width: 640px)').matches ? 'timeGridDay' : 'timeGridWeek',
     height: '100%',
+    expandRows: true,
+    views: {
+        dayGridMonth: { eventDisplay: 'list-item' }
+    },
+    eventMinHeight: 24,
+    eventShortHeight: 40,
+    displayEventEnd: true,
     selectable: true,
     editable: true,
     nowIndicator: true,
     allDaySlot: false,
     eventBeforeClass: 'schedule-event-native-marker',
-    slotMinTime: '00:00:00',
-    slotMaxTime: '24:00:00',
-    scrollTime: '07:00:00',
+    slotMinTime: '05:00:00',
+    slotMaxTime: '21:00:00',
+    scrollTime: '05:00:00',
     slotDuration: '00:30:00',
     eventTimeFormat: {
         hour: '2-digit',
@@ -557,23 +570,6 @@ const formatCurrency = (value: number) => {
         style: 'currency',
         currency: 'BRL'
     }).format(value);
-};
-
-const getAppointmentStatus = (status: unknown): AppointmentStatus => {
-    return statusOptions.includes(status as AppointmentStatus) ? status as AppointmentStatus : 'Pendente';
-};
-
-const getStatusDotStyle = (status: AppointmentStatus | string) => {
-    const normalizedStatus = getAppointmentStatus(status);
-
-    switch (normalizedStatus) {
-        case 'Realizado': return 'background-color: #7e22ce;';
-        case 'Confirmado': return 'background-color: var(--p-primary-1000);';
-        case 'Cancelado': return 'background-color: #b91c1c;';
-        case 'Pendente':
-        default:
-            return 'background-color: var(--p-primary-25);';
-    }
 };
 
 const countAppointmentsByStatus = (status: AppointmentStatus) => appointments.value.filter(appointment => appointment.status === status).length;
@@ -762,11 +758,10 @@ const deleteSelectedAppointment = async () => {
     if (selected.status === 'Realizado') { appointmentToDelete.value = null; return; }
     mutationPending.value = true;
     try {
-        await AppointmentService.cancel(selected.id);
-        const item = appointments.value.find(existing => existing.id === selected.id);
-        if (item) item.status = 'Cancelado';
+        if (!await AppointmentService.cancel(selected.id)) throw new Error('A exclusão do atendimento não foi confirmada.');
+        appointments.value = appointments.value.filter(item => item.id !== selected.id);
         if (currentAppointment.value.id === selected.id) closeAppointmentDialog();
-        await afterMutation('Atendimento cancelado.');
+        await afterMutation('Atendimento removido da Agenda.');
     } catch (error) { await handleMutationError(error); }
     finally { mutationPending.value = false; appointmentToDelete.value = null; contextMenuSelection.value = null; }
 };

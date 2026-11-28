@@ -80,6 +80,18 @@ test('patients with omitted or null status remain selectable while inactive pati
   assert.equal(h.currentAppointment.value.patientName, 'Paciente sem status');
   assert.equal(h.currentAppointment.value.patientCpf, '123.456.789-10');
 });
+test('calendar events carry the label color and readable text for each appointment status', () => {
+  const h = harness(() => []);
+  const statuses = ['Pendente', 'Confirmado', 'Realizado', 'Cancelado'];
+  h.appointments.value = statuses.map(status => h.fromApi({ ...fixture(), status: status.toUpperCase() }));
+  assert.deepEqual(h.calendarOptions.value.events.map(event => [event.color, event.contrastColor]), [
+    ['var(--appointment-pendente)', '#17212b'],
+    ['var(--appointment-confirmado)', '#17212b'],
+    ['var(--appointment-realizado)', '#ffffff'],
+    ['var(--appointment-cancelado)', '#ffffff'],
+  ]);
+});
+
 function edit(h) {
   h.currentAppointment.value = h.fromApi(fixture());
   h.dialogMode.value = 'edit';
@@ -152,14 +164,13 @@ test('rejected reschedule reverts the event', async () => {
   assert.deepEqual(h.calls[0].body, { start: '2026-10-10T09:00:00', end: '2026-10-10T10:00:00' });
 });
 
-test('cancel keeps appointment in list with cancelled status', async () => {
+test('cancel removes the appointment after server confirmation', async () => {
   const h = harness(() => true);
   h.appointments.value = [h.fromApi(fixture())];
   h.contextMenuSelection.value = h.appointments.value[0];
   await h.deleteSelectedAppointment();
   assert.equal(h.calls[0].method, 'delete');
-  assert.equal(h.appointments.value.length, 1);
-  assert.equal(h.appointments.value[0].status, 'Cancelado');
+  assert.equal(h.appointments.value.length, 0);
 });
 
 test('status action sends uppercase enum through PATCH', async () => {

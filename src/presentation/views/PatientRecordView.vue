@@ -48,7 +48,7 @@
                     </TabList>
 
                     <TabPanels class="patient-record-tab-panels">
-                        <TabPanel value="personal" class="patient-record-tab-panel">
+                        <TabPanel value="personal" class="patient-record-tab-panel patient-record-personal-panel">
                             <div class="patient-record-personal-grid">
                                 <section class="patient-record-info-panel">
                                     <div class="patient-record-section-header">
@@ -132,7 +132,7 @@
                                             <div class="patient-record-history-content">
                                                 <div class="patient-record-history-title">
                                                     <h4>{{ attendance.procedures.join(', ') || 'Sem procedimentos informados' }}</h4>
-                                                    <span :class="['patient-record-status', getAttendanceStatusClass(attendance.status)]">
+                                                    <span :class="['patient-record-status', 'appointment-status-' + attendance.status.toLowerCase()]">
                                                         {{ attendance.status }}
                                                     </span>
                                                 </div>
@@ -680,7 +680,7 @@
             </div>
             <ul class="patient-record-health-alert-list">
                 <li v-for="alert in patientHealthAlerts" :key="alert.key">
-                    <strong>{{ alert.label }}</strong><small>Modelo {{ alert.source.toLowerCase() }}</small>
+                    <strong>{{ alert.label }}</strong>
                     <p v-if="alert.details.trim()">{{ alert.details }}</p>
                 </li>
             </ul>
@@ -1488,13 +1488,15 @@ const loadAnamnesis = async (patient: PatientOption, signal: AbortSignal) => {
         const anamnesis = await AnamnesisService.details(patient.id!, signal);
         if (signal.aborted || !isSelected(patient)) return;
         applyAnamnesis(anamnesis);
-        healthAlertVisible.value = patientHealthAlerts.value.length > 0;
     } catch (error: unknown) {
         if (signal.aborted || !isSelected(patient)) return;
         if (getApiErrorCode(error) === 'PATIENT_NOT_FOUND') return handlePatientNotFound(getApiErrorMessage(error));
         anamnesisError.value = getApiErrorMessage(error);
     } finally {
-        if (!signal.aborted && isSelected(patient)) anamnesisLoading.value = false;
+        if (!signal.aborted && isSelected(patient)) {
+            anamnesisLoading.value = false;
+            healthAlertVisible.value = patientHealthAlerts.value.length > 0;
+        }
     }
 };
 
@@ -1774,17 +1776,6 @@ const confirmRemoveExam = async () => {
         }
     } finally {
         removingExam.value = false;
-    }
-};
-
-const getAttendanceStatusClass = (status: AttendanceStatus) => {
-    switch (status) {
-        case 'Realizado': return 'patient-record-status-success';
-        case 'Confirmado': return 'patient-record-status-info';
-        case 'Cancelado': return 'patient-record-status-danger';
-        case 'Pendente':
-        default:
-            return 'patient-record-status-warn';
     }
 };
 

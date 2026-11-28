@@ -235,7 +235,6 @@ const PatientFormFields = defineComponent({
             cpf: props.submitted && !props.patient.cpf,
             birthDate: props.submitted && !props.patient.birthDate,
             gender: props.submitted && !props.patient.gender,
-            responsibleName: props.submitted && !props.patient.responsibleName?.trim(),
             address: props.submitted && !props.patient.address,
             addressNumber: props.submitted && !props.patient.addressNumber,
             city: props.submitted && !props.patient.city?.trim(),
@@ -302,15 +301,13 @@ const PatientFormFields = defineComponent({
                 class: 'w-full'
             }), required.value.gender ? 'O sexo é obrigatório.' : '', true),
             h('div', { class: 'app-field col-span-12' }, [
-                label('responsible', 'Nome do Responsável', true),
+                label('responsible', 'Nome do Responsável'),
                 h(InputText, {
                     id: `${props.prefix}-responsible`,
                     modelValue: props.patient.responsibleName,
                     'onUpdate:modelValue': (value: string) => props.patient.responsibleName = value,
-                    invalid: required.value.responsibleName,
                     class: 'w-full'
                 }),
-                required.value.responsibleName ? h('small', { class: 'app-field-error' }, 'O nome do responsável é obrigatório.') : null
             ]),
             ])]),
             h(AppDetailSection, { title: 'Endereço', icon: 'pi-map-marker' }, () => [h('div', { class: 'app-form-grid' }, [
@@ -622,7 +619,6 @@ const isPatientValid = (patient: Patient) => {
         patient.email?.trim() &&
         patient.birthDate &&
         patient.gender &&
-        patient.responsibleName?.trim() &&
         patient.cpf?.trim() &&
         patient.address?.trim() &&
         patient.addressNumber?.trim() &&

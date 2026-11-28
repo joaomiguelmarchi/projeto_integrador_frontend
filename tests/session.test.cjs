@@ -10,7 +10,7 @@ function setup() {
   const context = { exports: {}, Date: { now: () => now }, crypto: { randomUUID: () => 'session-id' },
     localStorage: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) },
     window: { dispatchEvent: event => events.push(event) }, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } } };
-  const source = fs.readFileSync('src/infrastructure/services/SessionStore.ts', 'utf8').replace('import.meta.env.VITE_SESSION_IDLE_MINUTES', '30');
+  const source = fs.readFileSync('src/infrastructure/services/SessionStore.ts', 'utf8').replace('import.meta.env.VITE_SESSION_IDLE_MINUTES', '1');
   vm.runInNewContext(ts.transpile(source, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }), context);
   return { ...context.exports, data, events, advance: ms => { now += ms; } };
 }
