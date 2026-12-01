@@ -48,6 +48,9 @@ export const QuotationService = {
   async edit(body: QuotationInput & { id: number }) {
     return unwrap((await api.post<Envelope<ApiQuotation>>('/quotation/edit', body)).data);
   },
+  async reopen(id: number) {
+    return unwrap((await api.patch<Envelope<ApiQuotation>>(`/quotation/${id}/reopen`)).data);
+  },
   async changeStatus(id: number, status: QuotationStatus) {
     return unwrap((await api.patch<Envelope<ApiQuotation>>(`/quotation/${id}/status`, { status })).data);
   },

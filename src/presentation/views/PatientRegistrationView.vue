@@ -101,7 +101,7 @@
 
     <ContextMenu ref="cm" :model="menuItems" class="!rounded-xl !shadow-lg !border-[var(--p-surface-100)]" />
 
-    <Dialog :draggable="false" v-model:visible="addDialogVisible" :style="{ width: '960px' }" header="Adicionar Paciente" :modal="true" class="app-dialog p-fluid">
+    <Dialog :draggable="false" :visible="addDialogVisible" @update:visible="visible => { if (!visible) closeAddDialog(); }" :closable="!saving" :closeOnEscape="!saving" :style="{ width: '960px' }" header="Adicionar Paciente" :modal="true" class="app-dialog p-fluid">
         <div class="app-dialog-body app-dialog-section">
             <PatientFormFields
                 :patient="currentPatient"
@@ -112,7 +112,7 @@
         </div>
 
         <template #footer>
-            <Button label="Cancelar" icon="pi pi-times" text @click="closeAddDialog" />
+            <Button label="Cancelar" icon="pi pi-times" text :disabled="saving" @click="closeAddDialog" />
             <Button label="Salvar" icon="pi pi-check" :loading="saving" @click="saveAddedPatient" />
         </template>
     </Dialog>
@@ -157,6 +157,8 @@
 import AppPermanentDeleteDialog from '../components/AppPermanentDeleteDialog.vue';
 import AppDetailSummary from '../components/AppDetailSummary.vue';
 import AppDetailSection from '../components/AppDetailSection.vue';
+import { useRouter, useRoute } from 'vue-router';
+import { QuotationService } from '../../infrastructure/services/QuotationService';
 import AppEmptyState from '../components/AppEmptyState.vue';
 import { computed, defineComponent, h, onMounted, ref } from 'vue';
 import type { PropType } from 'vue';
@@ -681,6 +683,8 @@ const openAddDialog = () => {
 };
 
 const closeAddDialog = () => {
+    if (saving.value) return;
+    if (route.query.orcamento) void router.replace({ path: '/orcamento', query: { orcamento: route.query.orcamento } });
     addDialogVisible.value = false;
     clearPatientValidationErrors();
     submitted.value = false;
@@ -700,6 +704,7 @@ const saveAddedPatient = async () => {
         currentPatient.value = getEmptyPatient();
         clearPatientValidationErrors();
         toast.add({ severity: 'success', summary: 'Paciente salvo', detail: 'Cadastro realizado com sucesso.', life: 3000 });
+        if (route.query.orcamento && savedPatient.id) await router.replace({ path: '/orcamento', query: { orcamento: route.query.orcamento, paciente: String(savedPatient.id) } });
     } catch (error: unknown) {
         showError(getPatientServiceErrorMessage(error));
     } finally {
@@ -798,7 +803,19 @@ const rowClass = (data: Patient) => {
     return [{ 'inactive-row': data.status === 'Inativo' }];
 };
 
-onMounted(loadPatients);
+const router = useRouter();
+const route = useRoute();
+onMounted(async () => {
+    void loadPatients();
+    const id = Number(route.query.orcamento);
+    if (!(id > 0)) return;
+    try {
+        const quotation = await QuotationService.details(id);
+        openAddDialog();
+        currentPatient.value.name = quotation.patientName;
+        currentPatient.value.cpf = quotation.patientCpf ?? '';
+    } catch (error) { showError(getPatientServiceErrorMessage(error)); }
+});
 
 const recordToDelete = ref<Patient | null>(null);
 const permanentlyDeleting = ref(false);

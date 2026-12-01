@@ -12,6 +12,7 @@ export interface ApiAppointmentProcedure {
 export interface ApiAppointment {
   id: number;
   code: string;
+  quotationId?: number | null;
   status: ApiAppointmentStatus;
   start: string;
   end: string;

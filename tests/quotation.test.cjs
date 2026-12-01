@@ -18,20 +18,20 @@ function harness(handler) {
   const service = fs.readFileSync('src/infrastructure/services/QuotationService.ts', 'utf8');
   new Function('require', 'exports', ts.transpileModule(service, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(() => ({ api }), exports);
   const source = fs.readFileSync('src/presentation/views/QuotationView.vue', 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*;\r?\n/gm, '');
-  const deps = { ...vue, onMounted: () => {}, axios, QuotationService: exports.QuotationService,
+  const deps = { ...vue, useRouter: () => ({}), useRoute: () => ({query: {}}), onMounted: () => {}, axios, QuotationService: exports.QuotationService,
     PatientService: { list: async () => [] }, ProcedureService: { list: async () => [] },
     useToast: () => ({ add: message => messages.push(message) }), getApiErrorMessage: error => error.message,
     FilterMatchMode: { CONTAINS: 'contains', EQUALS: 'equals' }
   };
-  const exposed = 'quotations,loadQuotations,listError,loading,busy,openAddDialog,openEditDialog,currentQuotation,selectedPatient,saveAddedQuotation,saveEditedQuotation,totalMode,quotationPayload,fromApi,syncSelectedPatient,applyProcedureToRow,syncProcedureDescriptionInput,removeProcedureRow,contextMenuSelection,changeQuotationStatus,confirmDeleteQuotation,executeDelete,editDialogVisible,deleteDialogVisible,addDialogVisible,formatDate,validCpf';
+  const exposed = 'openScheduling,confirmPickedPatient,pickedPatient,pickerVisible,schedulingQuotation,quotations,loadQuotations,listError,loading,busy,openAddDialog,openEditDialog,currentQuotation,selectedPatient,saveAddedQuotation,saveEditedQuotation,totalMode,quotationPayload,fromApi,syncSelectedPatient,applyProcedureToRow,syncProcedureDescriptionInput,removeProcedureRow,contextMenuSelection,changeQuotationStatus,confirmDeleteQuotation,executeDelete,editDialogVisible,deleteDialogVisible,addDialogVisible,formatDate,validCpf';
   const setup = new Function(...Object.keys(deps), ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + `\nreturn {${exposed}};`)(...Object.values(deps));
   return { ...setup, calls, messages };
 }
-const fixture = () => ({ id: 42, code: '#0000042', patientId: 12, patientName: 'Paciente histórico', patientCpf: null, status: 'APROVADO', generationDate: '2026-10-06', totalValue: 75, procedures: [{ id: 1, procedureId: 3, procedureCode: '#0000003', description: 'Consulta histórica', value: 100, classification: 'Prevenção' }] });
+const fixture = (status = 'PENDENTE') => ({ id: 42, code: '#0000042', patientId: 12, patientName: 'Paciente histórico', patientCpf: null, status, generationDate: '2026-10-06', totalValue: 75, procedures: [{ id: 1, procedureId: 3, procedureCode: '#0000003', description: 'Consulta histórica', value: 100, classification: 'Prevenção' }] });
 
 test('list loads persisted numeric IDs, codes, status and civil date; failure is distinct from empty', async () => {
   let failed = false;
-  const h = harness(() => { if (failed) throw new Error('Sem conexão'); return [fixture()]; });
+  const h = harness(() => { if (failed) throw new Error('Sem conexão'); return [fixture('APROVADO')]; });
   await h.loadQuotations();
   assert.equal(h.calls[0].url, '/quotation/list');
   assert.equal(h.quotations.value[0].id, 42);
@@ -144,4 +144,43 @@ test('409 closes stale edit and reloads list before another attempt', async () =
   assert.equal(h.editDialogVisible.value, false);
   assert.equal(h.calls.at(-1).url, '/quotation/list');
   assert.equal(h.busy.value, false);
+});
+
+test('approved details cannot submit edits even if the form status changes', async () => {
+  const h = harness(() => fixture('APROVADO'));
+  await h.openEditDialog(h.fromApi(fixture()));
+  h.currentQuotation.value.status = 'Pendente';
+  await h.saveEditedQuotation();
+  assert.deepEqual(h.calls.map(call => call.url), ['/quotation/details/42']);
+});
+
+test('unlinked quotation requires a persisted patient before scheduling', async () => {
+  const guest = { ...fixture(), patientId: null };
+  const h = harness((config, body) => config.url === '/quotation/edit' ? { ...guest, ...body } : guest);
+  await h.openScheduling(h.fromApi(guest));
+  assert.equal(h.pickerVisible.value, true);
+  assert.equal(h.schedulingQuotation.value, null);
+  h.pickedPatient.value = { id: 13, name: 'Visitante', cpf: '' };
+  await h.confirmPickedPatient();
+  assert.equal(h.calls.at(-1).body.patientId, 13);
+  assert.equal(h.calls.at(-1).body.status, 'PENDENTE');
+  assert.equal(h.schedulingQuotation.value.patientId, 13);
+});
+
+test('approval from edit form keeps guest pending while selecting patient', async () => {
+  const guest = { ...fixture(), patientId: null };
+  const h = harness((_config, body) => ({ ...guest, ...body }));
+  await h.openEditDialog(h.fromApi(guest));
+  h.currentQuotation.value.status = 'Aprovado';
+  await h.saveEditedQuotation();
+  assert.equal(h.calls.at(-1).body.status, 'PENDENTE');
+  assert.equal(h.pickerVisible.value, true);
+  assert.equal(h.schedulingQuotation.value, null);
+});
+
+test('approved quotation reopens in one server operation', async () => {
+  const h = harness(() => fixture());
+  h.contextMenuSelection.value = h.fromApi(fixture('APROVADO'));
+  await h.changeQuotationStatus('Pendente');
+  assert.deepEqual(h.calls.map(call => call.url), ['/quotation/42/reopen']);
 });

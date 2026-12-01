@@ -162,7 +162,7 @@ const toInput = (session: Session): AppointmentInput => {
     const r = range(session);
     return {
         start: timeOf(r.start), end: timeOf(r.end), status: 'PENDENTE',
-        title: q.patientName, patientId: q.patientId, patientName: q.patientName.trim(), patientCpf: q.patientCpf.replace(/\D/g, '') || null,
+        quotationId: q.id, title: q.patientName, patientId: q.patientId, patientName: q.patientName.trim(), patientCpf: q.patientCpf.replace(/\D/g, '') || null,
         professionalUserId: null, notes: `Agendamento gerado a partir do orçamento ${q.code}.`,
         procedures: q.procedures.filter(p => session.procedures.includes(p.rowKey)).map(p => p.procedureId != null
             ? { procedureId: p.procedureId }

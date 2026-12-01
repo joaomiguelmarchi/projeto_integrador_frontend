@@ -1,0 +1,43 @@
+diff --git a/src/main/kotlin/org/pi/controller/AccountController.kt b/src/main/kotlin/org/pi/controller/AccountController.kt
+index 8906414..1d0d11e 100644
+--- a/src/main/kotlin/org/pi/controller/AccountController.kt
++++ b/src/main/kotlin/org/pi/controller/AccountController.kt
+@@ -16,5 +16,7 @@ class AccountController(private val accounts: AccountUseCase) {
+     @PATCH @Path("/{id}/invoice") fun invoice(@PathParam("id") id: Long, body: InvoiceRequest?) = accounts.invoice(id, body)
+     @PATCH @Path("/{id}/payments/{paymentId}/pay")
+     fun pay(@PathParam("id") id: Long, @PathParam("paymentId") paymentId: Long, body: PayRequest?) = accounts.pay(id, paymentId, body)
++    @PATCH @Path("/{id}/reactivate") fun reactivate(@PathParam("id") id: Long) = accounts.reactivate(id)
++    @DELETE @Path("/{id}/permanent") fun deletePermanent(@PathParam("id") id: Long) = accounts.deletePermanent(id)
+     @DELETE @Path("/delete/{id}") fun delete(@PathParam("id") id: Long) = accounts.delete(id)
+ }
+diff --git a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+index 989abb0..70e9703 100644
+--- a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
++++ b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+@@ -82,6 +82,26 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+         return DefaultResponse(true)
+     }
+ 
++    @Transactional
++    fun reactivate(id: Long): DefaultResponse<ApiAccount> {
++        val account = inactiveAccount(id)
++        account.status = if (account.invoicedAt == null) "PENDENTE" else "FATURADO"
++        account.inactivatedAt = null
++        return DefaultResponse(dto(account))
++    }
++
++    @Transactional
++    fun deletePermanent(id: Long): DefaultResponse<Boolean> {
++        em.remove(inactiveAccount(id))
++        return DefaultResponse(true)
++    }
++
++    private fun inactiveAccount(id: Long): AccountJPA {
++        val account = find(id, lock = true)
++        if (account.status != "INATIVO") invalidStatus("A conta precisa estar inativa.")
++        return account
++    }
++
+     /** Keeps the account in sync with the appointment status; called inside the appointment's transaction. */
+     fun sync(appointment: AppointmentJPA, items: List<ProcedureItem>) {
+         if (appointment.statusCode != 4) {

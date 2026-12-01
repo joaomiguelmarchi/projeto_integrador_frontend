@@ -7,7 +7,7 @@
                 :has-filters="Object.values(quotationFilters).some(filter => !!filter.value)"
                 @clear="Object.values(quotationFilters).forEach(filter => filter.value = null)"
             >
-                <Button size="small" icon="pi pi-plus" label="Novo orçamento" :disabled="busy || loading" @click="openAddDialog" />
+                <Button size="small" icon="pi pi-plus" label="Novo orçamento" :disabled="busy || loading" @click="chooseNewPatient" />
             </AppTableToolbar>
 
             <div v-if="listError" role="alert" class="p-4 flex items-center gap-3">
@@ -89,7 +89,7 @@
                     <Column headerClass="app-actions-cell" header="Ações" :exportable="false" style="min-width: 8rem">
                         <template #body="slotProps">
                             <div class="flex justify-center gap-2 pr-2">
-                                <Button aria-label="Editar detalhes" title="Editar detalhes" icon="pi pi-bars" variant="outlined" rounded size="small" @click="openEditDialog(slotProps.data)" :disabled="busy" />
+                                <Button aria-label="Ver detalhes" title="Ver detalhes" icon="pi pi-bars" variant="outlined" rounded size="small" @click="openEditDialog(slotProps.data)" :disabled="busy" />
                                 <Button aria-label="Baixar orçamento em PDF" title="Baixar orçamento em PDF" icon="pi pi-download" variant="outlined" rounded size="small" @click="downloadQuotationPdf(slotProps.data)" :disabled="busy" />
                                 <Button aria-label="Inativar registro" title="Inativar registro" icon="pi pi-trash" variant="outlined" rounded severity="danger" size="small" @click="confirmDeleteQuotation(slotProps.data)" :disabled="busy || slotProps.data.status === 'Inativo'" />
                             </div>
@@ -100,6 +100,23 @@
         </div>
     </AppLayout>
 
+    <Dialog v-model:visible="pickerVisible" header="Selecionar paciente" modal :closable="!busy" :closeOnEscape="!busy"
+        class="app-dialog" :style="{ width: '36rem', maxWidth: '95vw' }">
+        <div class="app-dialog-body app-dialog-section">
+            <p v-if="linkTarget">Selecione o cadastro de {{ linkTarget.patientName }} para continuar com o agendamento.</p>
+            <label for="quotation-patient-picker">Paciente cadastrado</label>
+            <Select inputId="quotation-patient-picker" v-model="pickedPatient" :options="registeredPatients" optionLabel="name"
+                filter :filterFields="['name','cpf','digits']" filterPlaceholder="Buscar por nome ou CPF" placeholder="Selecione um paciente"
+                emptyFilterMessage="Nenhum paciente encontrado." emptyMessage="Nenhum paciente disponível." fluid>
+                <template #option="{ option }">{{ option.name }} · {{ option.cpf || 'CPF não informado' }}</template>
+            </Select>
+        </div>
+        <template #footer>
+            <Button v-if="linkTarget" label="Cadastrar paciente" text :disabled="busy" @click="registerForQuotation" />
+            <Button v-else label="Continuar sem cadastro" text :disabled="busy" @click="startQuotation(null)" />
+            <Button :label="linkTarget ? 'Vincular e continuar' : 'Continuar'" :disabled="busy || !pickedPatient" @click="confirmPickedPatient" />
+        </template>
+    </Dialog>
     <QuotationScheduleDialog v-if="schedulingQuotation" :quotation="schedulingQuotation" @close="schedulingQuotation = null" @confirm="completeApproval" />
     <ContextMenu ref="cm" :model="menuItems" class="!rounded-xl !shadow-lg !border-[var(--p-surface-100)]" />
 
@@ -124,16 +141,25 @@
                 { label: 'CPF', value: currentQuotation.patientCpf },
                 { label: 'Valor total', value: formatCurrency(currentQuotation.totalValue) }
             ]" />
-            <QuotationGeneralFields
-                mode="edit"
-                :submitted="submitted"
-            />
-            <QuotationProceduresSection />
+            <template v-if="originalStatus === 'Aprovado'">
+                <p>Data de geração: {{ formatDate(currentQuotation.generationDate) }}</p>
+                <DataTable :value="currentQuotation.procedures" stripedRows scrollable>
+                    <Column field="procedureIdText" header="Código" />
+                    <Column field="description" header="Procedimento" />
+                    <Column field="classification" header="Classificação" />
+                    <Column header="Valor"><template #body="{ data }">{{ formatCurrency(data.value) }}</template></Column>
+                    <template #empty>Nenhum procedimento adicionado.</template>
+                </DataTable>
+            </template>
+            <template v-else>
+                <QuotationGeneralFields mode="edit" :submitted="submitted" />
+                <QuotationProceduresSection />
+            </template>
         </fieldset>
 
         <template #footer>
-            <Button label="Cancelar" icon="pi pi-times" :disabled="busy" text @click="closeEditDialog" />
-            <Button label="Salvar" icon="pi pi-check" :loading="busy" :disabled="busy" @click="saveEditedQuotation" />
+            <Button :label="originalStatus === 'Aprovado' ? 'Fechar' : 'Cancelar'" icon="pi pi-times" :disabled="busy" text @click="closeEditDialog" />
+            <Button v-if="originalStatus !== 'Aprovado'" label="Salvar" icon="pi pi-check" :loading="busy" :disabled="busy" @click="saveEditedQuotation" />
         </template>
     </Dialog>
 
@@ -152,6 +178,8 @@
 </template>
 
 <script setup lang="ts">
+import { useRouter, useRoute } from 'vue-router';
+import quotationLogo from '../../assets/quotation-logo.jpg?inline';
 import QuotationScheduleDialog from '../components/QuotationScheduleDialog.vue';
 import AppDetailSummary from '../components/AppDetailSummary.vue';
 import AppDetailSection from '../components/AppDetailSection.vue';
@@ -204,6 +232,7 @@ interface Quotation {
 }
 
 interface PatientOption {
+    digits?: string;
     id: number | null;
     name: string;
     cpf: string;
@@ -217,6 +246,11 @@ interface ProcedureOption {
     classification: string;
 }
 
+const router = useRouter();
+const route = useRoute();
+const pickerVisible = ref(false);
+const pickedPatient = ref<PatientOption | null>(null);
+const linkTarget = ref<Quotation | null>(null);
 const quotations = ref<Quotation[]>([]);
 const schedulingQuotation = ref<Quotation | null>(null);
 const loading = ref(false);
@@ -321,7 +355,10 @@ const QuotationGeneralFields = defineComponent({
                             h(InputMask, {
                                 id: `${prefix}-cpf`,
                                 modelValue: currentQuotation.value.patientCpf,
-                                'onUpdate:modelValue': onPatientCpfInput,
+                                readonly: props.mode === 'add' && currentQuotation.value.patientId != null,
+                                'onUpdate:modelValue': props.mode === 'add'
+                                    ? (value: string | null) => { currentQuotation.value.patientCpf = value ?? ''; }
+                                    : onPatientCpfInput,
                                 mask: '999.999.999-99',
                                 placeholder: '000.000.000-00',
                                 class: 'w-full'
@@ -332,7 +369,13 @@ const QuotationGeneralFields = defineComponent({
                                 'Nome do Paciente',
                                 h('span', { class: 'app-required-mark' }, '*')
                             ]),
-                            h(AutoComplete, {
+                            props.mode === 'add' ? h(InputText, {
+                                id: `${prefix}-patient`, class: 'w-full', modelValue: currentQuotation.value.patientName,
+                                readonly: currentQuotation.value.patientId != null, maxlength: 255,
+                                'onUpdate:modelValue': (value: string | undefined) => {
+                                    currentQuotation.value.patientName = value ?? ''; selectedPatient.value = value ?? '';
+                                }
+                            }) : h(AutoComplete, {
                                 inputId: `${prefix}-patient`,
                                 modelValue: selectedPatient.value,
                                 'onUpdate:modelValue': (value: PatientOption | string | null) => {
@@ -534,6 +577,7 @@ const formatCpf = (value?: string | null) => {
 const toPatientOption = (patient: ApiPatient): PatientOption => ({
     id: patient.id ?? null,
     name: patient.name ?? '',
+    digits: normalizeCpf(patient.document),
     cpf: formatCpf(patient.document)
 });
 
@@ -554,7 +598,7 @@ const loadPatients = async () => {
         registeredPatients.value = patients
             .filter(patient => patient.statusCode === 0)
             .map(toPatientOption)
-            .filter(patient => patient.name || patient.cpf);
+            .filter(patient => patient.id != null);
     } catch (error: unknown) {
         toast.add({
             severity: 'error',
@@ -818,6 +862,10 @@ const wrapPdfText = (value: string, maxLength: number) => {
         }
 
         if (currentLine) lines.push(currentLine);
+        while (word.length > maxLength) {
+            lines.push(word.slice(0, maxLength));
+            word = word.slice(maxLength);
+        }
         currentLine = word;
     });
 
@@ -827,62 +875,78 @@ const wrapPdfText = (value: string, maxLength: number) => {
 
 const createQuotationPdfBlob = (quotation: Quotation) => {
     const pageWidth = 595;
-    const top = 790;
-    const left = 50;
-    const bottom = 60;
     const pages: string[] = [];
     let lines: string[] = [];
-    let y = top;
-
-    const addPage = () => {
-        if (lines.length) pages.push(lines.join('\n'));
-        lines = [];
-        y = top;
+    let y = 0;
+    const text = (value: string, x: number, baseline: number, size = 10, font = 'F1') => {
+        lines.push(`BT /${font} ${size} Tf ${x} ${baseline} Td (${sanitizePdfText(value)}) Tj ET`);
     };
-
-    const addText = (text: string, x = left, size = 10, font = 'F1') => {
-        if (y < bottom) addPage();
-        lines.push(`BT /${font} ${size} Tf ${x} ${y} Td (${sanitizePdfText(text)}) Tj ET`);
-        y -= size + 6;
+    const band = (bottom: number, height: number, color: string) => {
+        lines.push(`q ${color} rg 42 ${bottom} 511 ${height} re f Q`);
     };
-
-    const addWrappedText = (text: string, x = left, size = 10, maxLength = 78) => {
-        wrapPdfText(text, maxLength).forEach(line => addText(line, x, size));
+    const header = () => {
+        lines = ['0.20 0.15 0.17 rg'];
+        lines.push('q 480 0 0 98.17 57.5 720 cm /Logo Do Q');
+        text('Orçamento', 42, 692, 20, 'F2');
+        text(`Página ${pages.length + 1}`, 490, 30, 9);
+        y = 665;
     };
-
-    const addRule = () => {
-        if (y < bottom) addPage();
-        lines.push(`${left} ${y} m ${pageWidth - left} ${y} l S`);
-        y -= 14;
+    const tableHeader = () => {
+        band(y - 9, 24, '0.88 0.79 0.81');
+        text('Procedimento', 50, y, 9, 'F2');
+        text('Classificação', 315, y, 9, 'F2');
+        text('Valor', 438, y, 9, 'F2');
+        y -= 30;
     };
-
-    addText('Orçamento', left, 18, 'F2');
-    addText(`Código: ${quotation.code || 'Novo orçamento'}`, left, 11, 'F2');
-    addRule();
-    addText(`Paciente: ${quotation.patientName || '-'}`);
-    addText(`CPF: ${quotation.patientCpf || '-'}`);
-    addText(`Status: ${quotation.status}`);
-    addText(`Data de geração: ${formatDate(quotation.generationDate) || '-'}`);
-    addText(`Valor total: ${formatCurrency(quotation.totalValue)}`, left, 11, 'F2');
-    y -= 8;
-    addText('Procedimentos', left, 13, 'F2');
-    addRule();
-
-    if (quotation.procedures.length) {
-        quotation.procedures.forEach((procedure, index) => {
-            addText(`${index + 1}. ${procedure.procedureIdText || '-'} - ${procedure.description || '-'}`, left, 10, 'F2');
-            addWrappedText(`Classificação: ${procedure.classification || '-'}`, left + 14, 10, 74);
-            addText(`Valor: ${formatCurrency(procedure.value || 0)}`, left + 14);
-            y -= 4;
-        });
-    } else {
-        addText('Nenhum procedimento adicionado.');
+    const nextPage = () => {
+        pages.push(lines.join('\n'));
+        header();
+        tableHeader();
+    };
+    header();
+    for (const line of wrapPdfText('Paciente: ' + (quotation.patientName || '-'), 48)) {
+        text(line, 42, y, 12, 'F2');
+        y -= 16;
     }
-
-    y -= 8;
-    addRule();
-    addText(`Total do orçamento: ${formatCurrency(quotation.totalValue)}`, left, 12, 'F2');
-    if (lines.length) pages.push(lines.join('\n'));
+    if (quotation.patientCpf) {
+        text('CPF: ' + quotation.patientCpf, 42, y);
+        y -= 17;
+    }
+    text('Data de geração: ' + (formatDate(quotation.generationDate) || '-'), 42, y);
+    y -= 38;
+    tableHeader();
+    quotation.procedures.forEach((item, index) => {
+        const description = wrapPdfText(item.description || '-', 32);
+        const classification = wrapPdfText(item.classification || '-', 14);
+        const count = Math.max(description.length, classification.length);
+        if (y - count * 13 < 50 && count < 40) nextPage();
+        for (let line = 0; line < count; line++) {
+            if (y < 55) nextPage();
+            if (index % 2 === 0) band(y - 4, 13, '0.98 0.96 0.96');
+            if (line === 0) {
+                text(formatCurrency(item.value || 0), 438, y, 9);
+            }
+            text(description[line] || '', 50, y, 9);
+            text(classification[line] || '', 315, y, 9);
+            y -= 13;
+        }
+        y -= 8;
+    });
+    if (!quotation.procedures.length) {
+        text('Nenhum procedimento adicionado.', 50, y);
+        y -= 20;
+    }
+    if (y < 180) { pages.push(lines.join('\n')); header(); }
+    band(y - 30, 32, '0.92 0.85 0.86');
+    text('Total do orçamento', 50, y - 18, 12, 'F2');
+    text(formatCurrency(quotation.totalValue), 412, y - 18, 12, 'F2');
+    const issueDate = new Date(quotation.generationDate + 'T12:00:00Z');
+    const dateLabel = Number.isNaN(issueDate.getTime()) ? '____ de ______________ de ______' :
+        issueDate.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    text(`Gaspar, ${dateLabel}.`, 50, y - 58, 11);
+    lines.push(`q 0.5 G 0.6 w 168 ${y - 107} m 427 ${y - 107} l S Q`);
+    text('Assinatura', 274, y - 122, 10);
+    pages.push(lines.join('\n'));
 
     const pageCount = pages.length;
     const fontRegularObjectNumber = 3 + pageCount * 2;
@@ -896,22 +960,25 @@ const createQuotationPdfBlob = (quotation: Quotation) => {
         const pageObjectNumber = 3 + index * 2;
         const contentObjectNumber = pageObjectNumber + 1;
         const streamContent = `${content}\n`;
-        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} 842] /Resources << /Font << /F1 ${fontRegularObjectNumber} 0 R /F2 ${fontBoldObjectNumber} 0 R >> >> /Contents ${contentObjectNumber} 0 R >>`);
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} 842] /Resources << /Font << /F1 ${fontRegularObjectNumber} 0 R /F2 ${fontBoldObjectNumber} 0 R >> /XObject << /Logo ${fontBoldObjectNumber + 1} 0 R >> >> /Contents ${contentObjectNumber} 0 R >>`);
         objects.push(`<< /Length ${toPdfBytes(streamContent).length} >>\nstream\n${streamContent}endstream`);
     });
 
     objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
     objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
 
+    const logoBytes = atob(quotationLogo.slice(quotationLogo.indexOf(',') + 1));
+    objects.push(`<< /Type /XObject /Subtype /Image /Width 1330 /Height 272 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logoBytes.length} >>\nstream\n${logoBytes}\nendstream`);
+
     let pdf = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
     const offsets = [0];
 
     objects.forEach((object, index) => {
-        offsets.push(toPdfBytes(pdf).length);
+        offsets.push(pdf.length);
         pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
     });
 
-    const xrefOffset = toPdfBytes(pdf).length;
+    const xrefOffset = pdf.length;
     pdf += `xref\n0 ${objects.length + 1}\n`;
     pdf += '0000000000 65535 f \n';
     offsets.slice(1).forEach(offset => {
@@ -930,10 +997,9 @@ const downloadQuotationPdf = async (target: Quotation) => {
     const blob = createQuotationPdfBlob(quotation);
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const safeId = (quotation.code || 'orcamento').replace(/[^\w-]/g, '');
 
     link.href = url;
-    link.download = `${safeId || 'orcamento'}-${quotation.patientName || 'paciente'}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
+    link.download = `orcamento-${quotation.patientName || 'paciente'}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -948,7 +1014,8 @@ const changeQuotationStatus = async (status: Quotation['status']) => {
     if (busy.value || target?.id == null) return;
     busy.value = true;
     try {
-        replaceSavedQuotation(await QuotationService.changeStatus(target.id, statusToApi[status]));
+        const reopening = status === 'Pendente' && (target.status === 'Aprovado' || target.status === 'Rejeitado');
+        replaceSavedQuotation(reopening ? await QuotationService.reopen(target.id) : await QuotationService.changeStatus(target.id, statusToApi[status]));
         toast.add({ severity: 'success', summary: 'Status atualizado', detail: 'O orçamento foi atualizado.', life: 3000 });
     } catch (error) { await showOperationError(error); }
     finally { busy.value = false; contextMenuSelection.value = null; }
@@ -957,9 +1024,53 @@ const changeQuotationStatus = async (status: Quotation['status']) => {
 const openScheduling = async (target: Quotation | null) => {
     if (busy.value || target?.id == null) return;
     busy.value = true;
-    try { schedulingQuotation.value = fromApi(await QuotationService.details(target.id)); }
+    try { await prepareScheduling(fromApi(await QuotationService.details(target.id))); }
     catch (error) { await showOperationError(error); }
     finally { busy.value = false; contextMenuSelection.value = null; }
+};
+const prepareScheduling = async (quotation: Quotation) => {
+    if (quotation.patientId != null) {
+        schedulingQuotation.value = quotation;
+        return;
+    }
+    linkTarget.value = quotation;
+    pickedPatient.value = null;
+    pickerVisible.value = true;
+    await loadPatients();
+};
+const chooseNewPatient = async () => {
+    linkTarget.value = null;
+    pickedPatient.value = null;
+    pickerVisible.value = true;
+    await loadPatients();
+};
+const startQuotation = (patient: PatientOption | null) => {
+    pickerVisible.value = false;
+    openAddDialog();
+    if (patient) applyPatientToQuotation(patient);
+};
+const confirmPickedPatient = async () => {
+    const patient = pickedPatient.value;
+    if (busy.value || patient?.id == null) return;
+    const target = linkTarget.value;
+    if (!target) { startQuotation(patient); return; }
+    if (target.id == null) return;
+    busy.value = true;
+    try {
+        const latest = await QuotationService.details(target.id);
+        if (latest.status !== 'PENDENTE' && latest.status !== 'APROVADO') throw new Error('O orçamento não está disponível para agendamento.');
+        if (latest.patientId != null && latest.patientId !== patient.id) throw new Error('O orçamento já foi vinculado a outro paciente. Reabra os detalhes.');
+        const saved = replaceSavedQuotation(latest.patientId != null ? latest : await QuotationService.edit({
+            ...latest, patientId: patient.id, patientName: patient.name, patientCpf: normalizeCpf(patient.cpf) || null
+        }));
+        if (saved.patientId !== patient.id) throw new Error('O vínculo do paciente não foi confirmado.');
+        pickerVisible.value = false;
+        schedulingQuotation.value = saved;
+    } catch (error) { await showOperationError(error); }
+    finally { busy.value = false; }
+};
+const registerForQuotation = () => {
+    if (linkTarget.value?.id) void router.push({ path: '/cadastroPaciente', query: { orcamento: String(linkTarget.value.id) } });
 };
 const completeApproval = async (created: number) => {
     const quotation = schedulingQuotation.value;
@@ -987,14 +1098,13 @@ const onRowContextMenu = (event: any) => {
         { label: 'Aprovar orçamento', icon: 'pi pi-check', command: () => openScheduling(target) },
         { label: 'Rejeitar orçamento', icon: 'pi pi-times', class: 'text-[var(--p-primary-1010)]', command: () => changeQuotationStatus('Rejeitado') }
     ] : status === 'Aprovado' ? [
-        { label: 'Planejar novas sessões', icon: 'pi pi-calendar-plus', command: () => openScheduling(target) },
+        { label: 'Replanejar atendimentos', icon: 'pi pi-calendar-plus', command: () => openScheduling(target) },
         { label: 'Reabrir orçamento', icon: 'pi pi-refresh', command: () => changeQuotationStatus('Pendente') }
     ] : [{ label: status === 'Inativo' ? 'Reativar orçamento' : 'Reabrir orçamento', icon: 'pi pi-refresh', command: () => changeQuotationStatus('Pendente') }];
     cm.value.show(event.originalEvent);
 };
 const openAddDialog = () => {
     if (busy.value) return;
-    void loadPatients();
     void loadProcedures();
     currentQuotation.value = getEmptyQuotation();
     totalMode.value = 'automatic';
@@ -1057,18 +1167,20 @@ const quotationPayload = (): QuotationInput => {
     };
 };
 const saveQuotation = async (editing: boolean) => {
-    if (busy.value) return;
+    if (busy.value || (editing && originalStatus.value === 'Aprovado')) return;
     submitted.value = true;
     busy.value = true;
     try {
         syncPatientName({ value: selectedPatient.value });
         updateQuotationTotalFromProcedures();
         const payload = quotationPayload();
+        const approving = payload.status === 'APROVADO' && originalStatus.value !== 'Aprovado';
+        if (approving) payload.status = 'PENDENTE';
         const id = currentQuotation.value.id;
         if (editing && id == null) throw new Error('Orçamento sem identificador. Reabra os detalhes.');
         const saved = replaceSavedQuotation(editing ? await QuotationService.edit({ ...payload, id: id! }) : await QuotationService.create(payload));
         // Aprovado pelo formulário: oferece o planejamento das sessões na agenda.
-        if (saved.status === 'Aprovado' && originalStatus.value !== 'Aprovado') schedulingQuotation.value = saved;
+        if (approving) await prepareScheduling(saved);
         addDialogVisible.value = false;
         editDialogVisible.value = false;
         toast.add({ severity: 'success', summary: 'Orçamento salvo', detail: 'Os dados foram salvos no servidor.', life: 3000 });
@@ -1100,8 +1212,20 @@ const rowClass = (data: Quotation) => {
     return [{ 'inactive-row': data.status === 'Inativo' }];
 };
 
-onMounted(() => {
+onMounted(async () => {
     void loadQuotations();
+    const quotationId = Number(route.query.orcamento);
+    if (quotationId > 0) {
+        try {
+            const quotation = fromApi(await QuotationService.details(quotationId));
+            if (quotation.status === 'Pendente' || quotation.status === 'Aprovado') {
+                await prepareScheduling(quotation);
+                pickedPatient.value = registeredPatients.value.find(p => p.id === Number(route.query.paciente)) ?? null;
+            }
+            await router.replace({ path: '/orcamento' });
+        } catch (error) { await showOperationError(error); }
+        return;
+    }
     void loadPatients();
     void loadProcedures();
 });
