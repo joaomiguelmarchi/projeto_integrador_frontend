@@ -748,7 +748,7 @@ const updateSelectedAppointmentStatus = async (status: AppointmentStatus) => {
     try {
         const item = await AppointmentService.status(selected.id, apiStatuses[status]);
         if (currentAppointment.value.id === selected.id) closeAppointmentDialog();
-        await afterMutation(status === 'Realizado' ? 'Atendimento realizado. A conta do paciente foi gerada no Faturamento.' : 'Status atualizado.', item);
+        await afterMutation(status === 'Realizado' ? 'Atendimento realizado. Consulte a conta no Faturamento.' : 'Status atualizado.', item);
     } catch (error) { await handleMutationError(error); }
     finally { mutationPending.value = false; contextMenuSelection.value = null; }
 };

@@ -10,7 +10,7 @@
         </TabList>
         <TabPanels class="patient-record-tab-panels !p-0">
           <TabPanel value="accounts" class="patient-record-tab-panel">
-            <DataTable v-model:selection="selectedGridAccount" selectionMode="single" v-model:filters="accountFilters" filterDisplay="row" :rowClass="rowClass" :loading="loading" :value="filteredAccounts" class="app-table flex-1 px-4 sm:px-6 pb-2" dataKey="id" paginator :rows="10" :rowsPerPageOptions="[5, 10, 20]" scrollable scrollHeight="flex" paginatorTemplate="RowsPerPageDropdown PrevPageLink CurrentPageReport NextPageLink" currentPageReportTemplate="{first}–{last} de {totalRecords} registros">
+            <DataTable contextMenu @row-contextmenu="showAccountMenu" v-model:selection="selectedGridAccount" selectionMode="single" v-model:filters="accountFilters" filterDisplay="row" :rowClass="rowClass" :loading="loading" :value="filteredAccounts" class="app-table flex-1 px-4 sm:px-6 pb-2" dataKey="id" paginator :rows="10" :rowsPerPageOptions="[5, 10, 20]" scrollable scrollHeight="flex" paginatorTemplate="RowsPerPageDropdown PrevPageLink CurrentPageReport NextPageLink" currentPageReportTemplate="{first}–{last} de {totalRecords} registros">
               <template #empty><AppEmptyState :title="loading ? 'Carregando contas…' : listError ? 'Não foi possível carregar as contas.' : 'Nenhuma conta encontrada.'" /></template>
               <Column field="status" header="Status" :showFilterMenu="false" style="width: 8rem"><template #body="{ data }"><div class="flex justify-left w-full pl-2"><AppStatusBadge :value="data.status" /></div></template><template #filter="{ filterModel, filterCallback }"><Select v-model="filterModel.value" @change="filterCallback()" :options="statuses" showClear placeholder="Todos" aria-label="Status da conta" class="w-full h-[36px] text-sm" /></template></Column>
               <Column field="code" header="Conta" :showFilterMenu="false"><template #filter="{ filterModel, filterCallback }"><InputText v-model="filterModel.value" @input="filterCallback()" placeholder="Buscar conta" aria-label="Buscar conta" class="p-column-filter py-1 px-2 text-sm h-[36px] w-full" /></template></Column>
@@ -65,6 +65,17 @@
       </Tabs>
     </div>
   </AppLayout>
+  <ContextMenu ref="accountMenu" :model="accountActions" />
+  <Dialog :visible="!!deleteTarget" @update:visible="deleteTarget = null" header="Excluir permanentemente" modal :draggable="false" class="app-dialog" :style="{ width: '460px', maxWidth: '95vw' }">
+    <div v-if="deleteTarget" class="app-confirm-body">
+      <i class="pi pi-exclamation-triangle app-confirm-icon" />
+      <span>Excluir permanentemente a conta <b>{{ deleteTarget.code }}</b> de <b>{{ deleteTarget.patientName }}</b>? Esta ação não pode ser desfeita.</span>
+    </div>
+    <template #footer>
+      <Button label="Cancelar" text :disabled="busy" @click="deleteTarget = null" />
+      <Button label="Excluir permanentemente" severity="danger" :loading="busy" @click="deleteTarget && changeInactiveAccount(deleteTarget, 'delete')" />
+    </template>
+  </Dialog>
   <Dialog :draggable="false" :visible="!!accountToDeactivate" @update:visible="accountToDeactivate = null" header="Confirmar inativação" modal class="app-dialog" :style="{ width: '450px', maxWidth: '95vw' }">
     <div class="app-confirm-body">
       <i class="pi pi-exclamation-triangle app-confirm-icon" />
@@ -92,26 +103,53 @@
         <Column headerClass="app-numeric-cell" bodyClass="app-numeric-cell" header="Subtotal"><template #body="{ data }">{{ currency(data.unitAmount * data.quantity) }}</template></Column>
       </DataTable>
       </section>
-      <section class="quotation-procedures-section">
-      <div class="quotation-procedures-header"><h3 class="billing-section-title"><i class="pi pi-wallet" aria-hidden="true" />Pagamentos</h3><span class="billing-section-caption"> {{ selectedAccount.payments.length === 1 ? 'À vista' : `Parcelado em ${selectedAccount.payments.length} vezes` }}</span></div>
-      <DataTable :value="selectedAccount.payments" class="quotation-procedures-table billing-detail-table" scrollable>
-        <Column header="Parcela"><template #body="{ data }">{{ data.installmentNumber }}/{{ selectedAccount.payments.length }}</template></Column>
+      <section v-if="selectedAccount.status !== 'Aguardando faturamento'" class="quotation-procedures-section" :class="{ 'opacity-60': !paymentsAvailable }" :aria-disabled="!paymentsAvailable">
+      <div class="quotation-procedures-header"><h3 class="billing-section-title"><i class="pi pi-wallet" aria-hidden="true" />Pagamentos</h3><span class="billing-section-caption"> {{ !paymentsAvailable || !selectedAccount.payments.length ? 'A definir' : selectedAccount.payments.length === 1 ? 'À vista' : `Parcelado em ${selectedAccount.payments.length} vezes` }}</span></div>
+      <Button v-if="selectedAccount.status === 'Em faturamento'" label="Editar pagamentos" icon="pi pi-pencil" text :disabled="busy" @click="openPaymentEditor" />
+      <p v-if="!paymentsAvailable" class="billing-muted">Pagamentos indisponíveis para esta conta.</p>
+      <DataTable v-else :value="selectedAccount.payments" class="quotation-procedures-table billing-detail-table" scrollable>
+        <Column header="Parcela"><template #body="{ data }">{{ data.installmentNumber }}</template></Column>
         <Column header="Status"><template #body="{ data }"><AppStatusBadge :value="data.status" /></template></Column>
-        <Column field="dueDate" header="Vencimento"><template #body="{ data }">{{ formatDate(data.dueDate) }}<small v-if="selectedAccount.status !== 'Inativo' && isOverdue(data, today)" class="billing-overdue block">Vencido</small></template></Column>
+        <Column field="dueDate" header="Vencimento"><template #body="{ data }">{{ formatDate(data.dueDate) }}<small v-if="selectedAccount.status === 'Em faturamento' && isOverdue(data, today)" class="billing-overdue block">Vencido</small></template></Column>
         <Column headerClass="app-numeric-cell" bodyClass="app-numeric-cell" header="Valor"><template #body="{ data }">{{ currency(data.amount) }}</template></Column>
-        <Column headerClass="app-actions-cell" bodyClass="app-actions-cell" header="Ações" :exportable="false" style="min-width: 14rem"><template #body="{ data }"><Button v-if="data.status === 'Pendente' && selectedAccount.status === 'Faturado'" :disabled="busy" label="Confirmar pagamento" icon="pi pi-check-circle" class="billing-confirm-payment" @click="paymentToConfirm = data" /><span v-else class="billing-muted">{{ data.status === 'Pago' ? 'Recebido' : 'Indisponível' }}</span></template></Column>
+        <Column headerClass="app-actions-cell" bodyClass="app-actions-cell" header="Ações" :exportable="false" style="min-width: 14rem"><template #body="{ data }"><Button v-if="data.status === 'Pendente' && selectedAccount.status === 'Em faturamento'" :disabled="busy" label="Confirmar pagamento" icon="pi pi-check-circle" class="billing-confirm-payment" @click="paymentToConfirm = data" /><span v-else class="billing-muted">{{ data.status === 'Pago' ? 'Recebido' : 'Indisponível' }}</span></template></Column>
       </DataTable>
       </section>
     </div>
-    <template #footer><Button label="Fechar" icon="pi pi-times" text @click="detailVisible = false" /><Button v-if="selectedAccount?.status === 'Pendente'" label="Faturar conta" icon="pi pi-check" :disabled="busy" @click="invoiceVisible = true" /></template>
+    <template #footer><Button label="Fechar" icon="pi pi-times" text @click="detailVisible = false" /><Button v-if="selectedAccount?.status === 'Aguardando faturamento'" label="Faturar conta" icon="pi pi-check" :disabled="busy" @click="openInvoice" /></template>
   </Dialog>
   <Dialog :draggable="false" :visible="!!paymentToConfirm" @update:visible="paymentToConfirm = null" header="Confirmar recebimento" modal class="app-dialog" :style="{ width: '460px', maxWidth: '95vw' }">
     <div class="app-confirm-body" v-if="paymentToConfirm"><i class="pi pi-exclamation-triangle app-confirm-icon" /><div>Confirma o recebimento de <strong>{{ currency(paymentToConfirm.amount) }}</strong>, referente ao vencimento {{ formatDate(paymentToConfirm.dueDate) }}?</div></div>
     <template #footer><Button label="Cancelar" icon="pi pi-times" text :disabled="busy" @click="paymentToConfirm = null" /><Button label="Confirmar pagamento" icon="pi pi-check" :loading="busy" :disabled="busy" @click="confirmPayment" /></template>
   </Dialog>
+  <Dialog v-model:visible="editPaymentsVisible" header="Editar pagamentos" modal :draggable="false" :closable="!busy" :closeOnEscape="!busy" class="app-dialog" :style="{ width: '560px', maxWidth: '95vw' }">
+    <div class="app-dialog-body grid gap-4">
+      <label>Quantidade de parcelas em aberto
+        <Select :modelValue="draftPayments.length" :options="countOptions" class="w-full" @update:modelValue="resizeDraft" />
+      </label>
+      <div v-for="(row, i) in draftPayments" :key="i" class="grid gap-2 sm:grid-cols-2">
+        <label>Valor da parcela {{ draftNumbers[i] }}
+          <InputNumber v-model="row.value" mode="currency" currency="BRL" locale="pt-BR" :minFractionDigits="2" :min="0.01" fluid />
+        </label>
+        <label>Vencimento <InputText v-model="row.dueDate" type="date" required class="w-full" /></label>
+      </div>
+      <div>Saldo em aberto <strong>{{ currency(editBalance) }}</strong></div>
+      <div v-if="editDifference" role="status">Diferença a distribuir <strong>{{ currency(editDifference) }}</strong></div>
+    </div>
+    <template #footer>
+      <Button label="Cancelar" text :disabled="busy" @click="editPaymentsVisible = false" />
+      <Button label="Salvar alterações" icon="pi pi-check" :loading="busy" :disabled="busy || !validDraft" @click="savePaymentPlan" />
+    </template>
+  </Dialog>
   <Dialog :draggable="false" v-model:visible="invoiceVisible" header="Faturar conta" modal class="app-dialog" :style="{ width: '460px', maxWidth: '95vw' }">
-    <div class="app-confirm-body"><i class="pi pi-exclamation-triangle app-confirm-icon" /><div>Confirma o faturamento da conta {{ selectedAccount?.code }}?</div></div>
-    <template #footer><Button label="Cancelar" icon="pi pi-times" text :disabled="busy" @click="invoiceVisible = false" /><Button label="Confirmar faturamento" icon="pi pi-check" :loading="busy" :disabled="busy" @click="confirmInvoice" /></template>
+    <div class="app-dialog-body grid gap-4">
+      <label>Condição de pagamento *<Select v-model="condition" :options="['À vista', 'Parcelado']" class="w-full" /></label>
+      <label v-if="condition === 'Parcelado'">Número de parcelas *<InputText required v-model="count" type="number" min="2" max="24" class="w-full" /></label>
+      <label v-for="n in installmentCount" :key="n">{{ installmentCount === 1 ? 'Vencimento' : 'Vencimento da parcela ' + n }} *
+        <InputText v-model="dates[n - 1]" required type="date" class="w-full" />
+      </label>
+    </div>
+    <template #footer><Button label="Cancelar" icon="pi pi-times" text :disabled="busy" @click="invoiceVisible = false" /><Button label="Confirmar faturamento" icon="pi pi-check" :loading="busy" :disabled="busy || !validPlan" @click="confirmInvoice" /></template>
   </Dialog>
   <Dialog :draggable="false" :visible="!!collectionAccount" @update:visible="collectionAccount = null" header="Cobrança do paciente" modal class="app-dialog" :style="{ width: '580px', maxWidth: '95vw' }">
     <div class="app-dialog-body app-dialog-section" v-if="collectionAccount">
@@ -131,7 +169,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Button from 'primevue/button'
 import Column from 'primevue/column'
 import DataTable from 'primevue/datatable'
+import ContextMenu from 'primevue/contextmenu'
 import Dialog from 'primevue/dialog'
+import InputNumber from 'primevue/inputnumber'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import Tabs from 'primevue/tabs'
@@ -150,7 +190,7 @@ import { AccountService, type AccountApiStatus, type ApiAccount } from '../../in
 import { getApiErrorMessage } from '../../infrastructure/http/api'
 import axios from 'axios'
 
-const statusFromApi: Record<AccountApiStatus, AccountStatus> = { PENDENTE: 'Pendente', FATURADO: 'Faturado', INATIVO: 'Inativo' }
+const statusFromApi: Record<AccountApiStatus, AccountStatus> = { PENDENTE: 'Aguardando faturamento', FATURADO: 'Em faturamento', INATIVO: 'Inativo' }
 const toCents = (value: number) => Math.round(value * 100)
 const fromApi = (data: ApiAccount): PatientAccount => ({
   id: data.id,
@@ -160,7 +200,10 @@ const fromApi = (data: ApiAccount): PatientAccount => ({
   phone: data.patientPhone ?? '—',
   attendanceId: data.appointmentCode ?? '—',
   generatedAt: data.generatedAt,
-  status: statusFromApi[data.status],
+  invoicedAt: data.invoicedAt,
+  paymentMethod: data.paymentMethod ?? null,
+  status: data.status === 'FATURADO' && data.openValue === 0 ? 'Faturado' : statusFromApi[data.status],
+  totalAmount: toCents(data.totalValue),
   procedures: data.procedures.map(item => ({ id: item.id, name: item.description, quantity: item.quantity, unitAmount: toCents(item.unitValue) })),
   payments: data.payments.map(item => ({ id: item.id, installmentNumber: item.installmentNumber, dueDate: item.dueDate, amount: toCents(item.value), status: item.status === 'PAGO' ? 'Pago' : 'Pendente' }))
 })
@@ -168,20 +211,78 @@ const accounts = ref<PatientAccount[]>([])
 const loading = ref(false)
 const busy = ref(false)
 const listError = ref('')
-const statuses: AccountStatus[] = ['Faturado', 'Pendente', 'Inativo']
+const statuses: AccountStatus[] = ['Aguardando faturamento', 'Em faturamento', 'Faturado', 'Inativo']
 const search = ref('')
 const dashboardExpanded = ref(false)
 const selectedAccount = ref<PatientAccount | null>(null)
 const accountToDeactivate = ref<PatientAccount | null>(null)
 const detailVisible = ref(false)
 const invoiceVisible = ref(false)
+const paymentsAvailable = computed(() => ['Em faturamento', 'Faturado'].includes(selectedAccount.value?.status ?? ''))
+const condition = ref('')
+const count = ref('')
+const dates = ref<string[]>([])
+const installmentCount = computed(() => {
+  if (condition.value === 'À vista') return 1
+  const n = Number(count.value)
+  return condition.value === 'Parcelado' && Number.isInteger(n) && n >= 2 && n <= 24 ? n : 0
+})
+const validPlan = computed(() => installmentCount.value > 0 &&
+  Array.from({ length: installmentCount.value }, (_, i) => dates.value[i]).every(date => /^\d{4}-\d{2}-\d{2}$/.test(date ?? '')))
+function openInvoice() {
+  condition.value = ''
+  count.value = ''
+  dates.value = []
+  invoiceVisible.value = true
+}
+const editPaymentsVisible = ref(false)
+const draftPayments = ref<{ value: number | null; dueDate: string }[]>([])
+const pendingIds = ref<number[]>([])
+const editBalance = ref(0)
+const paidNumbers = ref<number[]>([])
+const countOptions = computed(() => Array.from({ length: Math.min(24 - paidNumbers.value.length, editBalance.value) }, (_, i) => i + 1))
+const draftNumbers = computed(() => Array.from({ length: 24 }, (_, i) => i + 1).filter(n => !paidNumbers.value.includes(n)))
+const editDifference = computed(() => editBalance.value - draftPayments.value.reduce((sum, row) => sum + toCents(row.value ?? 0), 0))
+const validDraft = computed(() => draftPayments.value.length > 0 && editDifference.value === 0 &&
+  draftPayments.value.every(row => (row.value ?? 0) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(row.dueDate)))
+function openPaymentEditor() {
+  const account = selectedAccount.value
+  if (account?.status !== 'Em faturamento') return
+  const pending = account.payments.filter(p => p.status === 'Pendente').sort((a, b) => a.installmentNumber - b.installmentNumber)
+  pendingIds.value = pending.map(p => p.id)
+  paidNumbers.value = account.payments.filter(p => p.status === 'Pago').map(p => p.installmentNumber)
+  editBalance.value = outstandingTotal(account)
+  draftPayments.value = pending.map(p => ({ value: p.amount / 100, dueDate: p.dueDate }))
+  editPaymentsVisible.value = true
+}
+function resizeDraft(n: number) {
+  const base = Math.floor(editBalance.value / n)
+  draftPayments.value = Array.from({ length: n }, (_, i) => ({
+    value: (base + (i === n - 1 ? editBalance.value % n : 0)) / 100,
+    dueDate: draftPayments.value[i]?.dueDate ?? ''
+  }))
+}
+async function savePaymentPlan() {
+  const account = selectedAccount.value
+  if (busy.value || account?.status !== 'Em faturamento' || !validDraft.value) return
+  busy.value = true
+  try {
+    replaceAccount(await AccountService.editPayments(account.id, {
+      pendingIds: pendingIds.value,
+      installments: draftPayments.value.map(row => ({ value: row.value!, dueDate: row.dueDate }))
+    }))
+    editPaymentsVisible.value = false
+    toast.add({ severity: 'success', summary: 'Pagamentos atualizados', life: 3000 })
+  } catch (error) {
+    if (axios.isAxiosError(error) && [404, 409].includes(error.response?.status ?? 0)) editPaymentsVisible.value = false
+    await showOperationError(error)
+  } finally { busy.value = false }
+}
 const paymentToConfirm = ref<Payment | null>(null)
 const collectionAccount = ref<PatientAccount | null>(null)
 const toast = useToast()
-const localToday = () => {
-  const date = new Date()
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
+const clinicDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
+const localToday = () => clinicDate.format(new Date())
 const today = ref(localToday())
 let timer: ReturnType<typeof setInterval>
 onMounted(() => { loadAccounts(); timer = setInterval(() => { today.value = localToday() }, 30000) })
@@ -201,7 +302,7 @@ const tableRow = (account: PatientAccount) => ({
   overdueLabel: currency(overdueTotal(account, today.value)),
 })
 const filteredAccounts = computed(() => accounts.value.filter(account => matches(account, search.value)).map(tableRow))
-const debtors = computed(() => accounts.value.filter(account => account.status !== 'Inativo' && overdueTotal(account, today.value) > 0))
+const debtors = computed(() => accounts.value.filter(account => account.status === 'Em faturamento' && overdueTotal(account, today.value) > 0))
 const filteredDebtors = computed(() => debtors.value.filter(account => matches(account, search.value)).map(tableRow))
 const debtorBalance = computed(() => debtors.value.reduce((sum, account) => sum + outstandingTotal(account), 0))
 const debtorCount = computed(() => new Set(debtors.value.map(account => account.patientId)).size)
@@ -261,7 +362,7 @@ async function confirmDeactivate() {
 async function confirmPayment() {
   const payment = paymentToConfirm.value
   const account = selectedAccount.value
-  if (busy.value || !payment || account?.status !== 'Faturado' || payment.status !== 'Pendente') return
+  if (busy.value || !payment || account?.status !== 'Em faturamento' || payment.status !== 'Pendente') return
   busy.value = true
   try {
     replaceAccount(await AccountService.pay(account.id, payment.id))
@@ -272,10 +373,12 @@ async function confirmPayment() {
 }
 async function confirmInvoice() {
   const account = selectedAccount.value
-  if (busy.value || account?.status !== 'Pendente') return
+  if (busy.value || account?.status !== 'Aguardando faturamento') return
   busy.value = true
   try {
-    replaceAccount(await AccountService.invoice(account.id))
+    if (!validPlan.value) return
+    const installments = installmentCount.value
+    replaceAccount(await AccountService.invoice(account.id, { installments, dueDates: dates.value.slice(0, installments) }))
     invoiceVisible.value = false
     toast.add({ severity: 'success', summary: 'Conta faturada', life: 3000 })
   } catch (error) { invoiceVisible.value = false; await showOperationError(error) }
@@ -290,6 +393,46 @@ async function copyCollection() {
   catch { toast.add({ severity: 'warn', summary: 'Não foi possível copiar', detail: 'Selecione e copie o texto da mensagem manualmente.', life: 4000 }) }
 }
 
+const accountMenu = ref<InstanceType<typeof ContextMenu> | null>(null)
+const deleteTarget = ref<PatientAccount | null>(null)
+const accountActions = ref<{ label: string; icon: string; command: () => void }[]>([])
+function showAccountMenu(event: { originalEvent: Event; data: PatientAccount }) {
+  const account = event.data
+  selectedGridAccount.value = account
+  if (busy.value) return
+  if (account.status === 'Aguardando faturamento') {
+    accountActions.value = [{ label: 'Faturar conta', icon: 'pi pi-receipt', command: () => {
+      selectedAccount.value = account
+      openInvoice()
+    } }]
+  } else if (account.status === 'Inativo') {
+    accountActions.value = [
+      { label: 'Reativar conta', icon: 'pi pi-refresh', command: () => changeInactiveAccount(account, 'reactivate') },
+    ]
+    if (account.invoicedAt === null) {
+      accountActions.value.push({ label: 'Excluir permanentemente', icon: 'pi pi-trash', command: () => { deleteTarget.value = account } })
+    }
+  } else {
+    accountMenu.value?.hide()
+    return
+  }
+  accountMenu.value?.show(event.originalEvent)
+}
+async function changeInactiveAccount(account: PatientAccount, action: 'reactivate' | 'delete') {
+  if (busy.value || account.status !== 'Inativo' || (action === 'delete' && account.invoicedAt !== null)) return
+  busy.value = true
+  try {
+    if (action === 'reactivate') {
+      replaceAccount(await AccountService.reactivate(account.id))
+    } else {
+      await AccountService.deletePermanent(account.id)
+      accounts.value = accounts.value.filter(item => item.id !== account.id)
+      selectedGridAccount.value = null
+    }
+    toast.add({ severity: 'success', summary: action === 'reactivate' ? 'Conta reativada' : 'Conta excluída', life: 3000 })
+  } catch (error) { await showOperationError(error) }
+  finally { deleteTarget.value = null; busy.value = false }
+}
 const selectedGridAccount = ref<PatientAccount | null>(null);
 
 </script>
