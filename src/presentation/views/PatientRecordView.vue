@@ -45,6 +45,9 @@
                                 Exames
                             </span>
                         </Tab>
+                        <Tab value="history">
+                            <span class="patient-record-tab-label"><i class="pi pi-history" />Histórico</span>
+                        </Tab>
                     </TabList>
 
                     <TabPanels class="patient-record-tab-panels">
@@ -637,6 +640,9 @@
                                 </div>
                             </div>
                         </TabPanel>
+                        <TabPanel value="history" class="patient-record-tab-panel">
+                            <ClinicalHistoryPanel v-if="activeTab === 'history' && selectedPatient.id" :key="selectedPatient.id" :patient-id="selectedPatient.id" />
+                        </TabPanel>
                     </TabPanels>
                 </Tabs>
             </template>
@@ -687,7 +693,7 @@
         </div>
         <template #footer>
             <Button label="Ver anamnese" icon="pi pi-clipboard" outlined @click="activeTab = 'anamnesis'; healthAlertVisible = false" />
-            <Button label="Entendi" icon="pi pi-check" @click="healthAlertVisible = false" />
+            <Button label="Ok" icon="pi pi-check" @click="healthAlertVisible = false" />
         </template>
     </Dialog>
 
@@ -789,6 +795,7 @@ import InputText from 'primevue/inputtext';
 import Select from 'primevue/select';
 import Tab from 'primevue/tab';
 import TabList from 'primevue/tablist';
+import ClinicalHistoryPanel from '../components/ClinicalHistoryPanel.vue';
 import TabPanel from 'primevue/tabpanel';
 import TabPanels from 'primevue/tabpanels';
 import Tabs from 'primevue/tabs';
@@ -805,7 +812,7 @@ import type { ApiExam, ApiExamType } from '../../infrastructure/services/ExamSer
 import { AppointmentService } from '../../infrastructure/services/AppointmentService';
 import type { ApiAppointment, ApiAppointmentStatus } from '../../infrastructure/services/AppointmentService';
 
-type RecordTab = 'personal' | 'anamnesis' | 'exams';
+type RecordTab = 'personal' | 'anamnesis' | 'exams' | 'history';
 type AttendanceStatus = 'Realizado' | 'Confirmado' | 'Pendente' | 'Cancelado';
 type AnamnesisType = 'adult' | 'pediatric';
 type HealthAnswer = '' | 'Sim' | 'Não' | 'Não sei' | 'Pouco' | 'Peito' | 'Mamadeira';
@@ -1276,6 +1283,7 @@ const toAttendance = (appointment: ApiAppointment): AttendanceHistoryItem => ({
 });
 
 const toAttendances = (appointments: ApiAppointment[]) => appointments
+    .filter(appointment => appointment.status !== 'CANCELADO')
     .map(toAttendance)
     .sort((first, second) => second.date.localeCompare(first.date));
 

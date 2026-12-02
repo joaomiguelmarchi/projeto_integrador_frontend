@@ -23,7 +23,7 @@ function harness(handler) {
     useToast: () => ({ add: message => messages.push(message) }), getApiErrorMessage: error => error.message,
     FilterMatchMode: { CONTAINS: 'contains', EQUALS: 'equals' }
   };
-  const exposed = 'openScheduling,confirmPickedPatient,pickedPatient,pickerVisible,schedulingQuotation,quotations,loadQuotations,listError,loading,busy,openAddDialog,openEditDialog,currentQuotation,selectedPatient,saveAddedQuotation,saveEditedQuotation,totalMode,quotationPayload,fromApi,syncSelectedPatient,applyProcedureToRow,syncProcedureDescriptionInput,removeProcedureRow,contextMenuSelection,changeQuotationStatus,confirmDeleteQuotation,executeDelete,editDialogVisible,deleteDialogVisible,addDialogVisible,formatDate,validCpf';
+  const exposed = 'resetProcedurePrices,registeredProcedures,openScheduling,confirmPickedPatient,pickedPatient,pickerVisible,schedulingQuotation,quotations,loadQuotations,listError,loading,busy,openAddDialog,openEditDialog,currentQuotation,selectedPatient,saveAddedQuotation,saveEditedQuotation,totalMode,quotationPayload,fromApi,syncSelectedPatient,applyProcedureToRow,syncProcedureDescriptionInput,removeProcedureRow,contextMenuSelection,changeQuotationStatus,confirmDeleteQuotation,executeDelete,editDialogVisible,deleteDialogVisible,addDialogVisible,formatDate,validCpf';
   const setup = new Function(...Object.keys(deps), ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + `\nreturn {${exposed}};`)(...Object.values(deps));
   return { ...setup, calls, messages };
 }
@@ -183,4 +183,19 @@ test('approved quotation reopens in one server operation', async () => {
   h.contextMenuSelection.value = h.fromApi(fixture('APROVADO'));
   await h.changeQuotationStatus('Pendente');
   assert.deepEqual(h.calls.map(call => call.url), ['/quotation/42/reopen']);
+});
+
+test('recalculate restores catalog prices and includes standalone items in the total', () => {
+  const h = harness();
+  h.registeredProcedures.value = [{ id: 3, value: 15.70 }, { id: 4, value: 0 }];
+  h.currentQuotation.value.procedures = [
+    { id: 7, procedureId: 3, value: 20 }, { procedureId: 4, value: 30 },
+    { procedureId: null, value: 5.15 }, { procedureId: 99, value: 10 }
+  ];
+  h.totalMode.value = 'manual';
+  h.resetProcedurePrices();
+  assert.deepEqual(h.currentQuotation.value.procedures.map(item => item.value), [15.70, 0, 5.15, 10]);
+  assert.equal(h.currentQuotation.value.procedures[0].id, 7);
+  assert.equal(h.currentQuotation.value.totalValue, 30.85);
+  assert.equal(h.totalMode.value, 'automatic');
 });

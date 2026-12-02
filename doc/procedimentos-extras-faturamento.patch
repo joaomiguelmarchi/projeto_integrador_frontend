@@ -1,0 +1,116 @@
+diff --git a/src/main/kotlin/org/pi/repository/AccountJPA.kt b/src/main/kotlin/org/pi/repository/AccountJPA.kt
+index b7a7336..0bef9e2 100644
+--- a/src/main/kotlin/org/pi/repository/AccountJPA.kt
++++ b/src/main/kotlin/org/pi/repository/AccountJPA.kt
+@@ -46,6 +46,8 @@ class AccountProcedureJPA {
+     @JoinColumn(name = "account_id")
+     lateinit var account: AccountJPA
+     var procedureId: Int? = null
++    @Column(name = "extra_appointment_id")
++    var extraAppointmentId: Int? = null
+     @Column(nullable = false)
+     var description: String = ""
+     @Column(nullable = false)
+diff --git a/src/main/kotlin/org/pi/repository/AppointmentJpa.kt b/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
+index ed88807..7bdb7f9 100644
+--- a/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
++++ b/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
+@@ -29,6 +29,8 @@ class AppointmentJPA {
+     var patientCpf: String? = null
+     @Lob @Column(columnDefinition = "LONGTEXT")
+     var proceduresJson: String? = null
++    @Lob @Column(name = "planned_procedures_json", columnDefinition = "LONGTEXT")
++    var plannedProceduresJson: String? = null
+     @ManyToOne(fetch = FetchType.LAZY)
+     @JoinColumn(name = "professional_user_id")
+     var professional: UserJPA? = null
+diff --git a/src/main/kotlin/org/pi/repository/AppointmentRepository.kt b/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
+index 7cfcc58..78132ae 100644
+--- a/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
++++ b/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
+@@ -29,6 +29,7 @@ class AppointmentRepository(
+             if (quotation.status !in setOf("PENDENTE", "APROVADO") || quotation.patient?.id != entity.patient?.id || entity.patient == null)
+                 invalid("Orçamento indisponível para este paciente.")
+             entity.quotation = quotation
++            entity.plannedProceduresJson = entity.proceduresJson
+         }
+         appointments.persistAndFlush(entity)
+         accounts.sync(entity, snapshot(entity))
+@@ -128,6 +129,7 @@ class AppointmentRepository(
+                 value = quotation.totalValue, classification = "Orçamento"))
+         }
+         entity.proceduresJson = items.encode(snapshot)
++        entity.plannedProceduresJson = entity.proceduresJson
+         validateDates(entity)
+         appointments.persistAndFlush(entity)
+         return dto(entity)
+diff --git a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+index 463c4b3..e889951 100644
+--- a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
++++ b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+@@ -151,13 +151,44 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+             val existing = em.createQuery("from AccountJPA where quotation.id = :id or appointment.quotation.id = :id or (appointment.quotation is null and appointment.notes = :origin)", AccountJPA::class.java)
+                 .setParameter("origin", "Agendamento gerado a partir do orçamento #%07d.".format(quotation.id))
+                 .setParameter("id", quotation.id).setLockMode(LockModeType.PESSIMISTIC_WRITE).resultList
+-            if (existing.isNotEmpty()) return
++            val account = if (existing.isEmpty()) create(appointment, items)
++                else existing.firstOrNull { it.status == "PENDENTE" } ?: return
++            syncExtraProcedures(account, appointment, quotation, items)
++            return
+         } else if (em.createQuery("select count(a) from AccountJPA a where a.appointment.id = :id", Long::class.javaObjectType)
+             .setParameter("id", appointment.id).singleResult > 0) return
+         create(appointment, items)
+     }
+ 
+-    private fun create(appointment: AppointmentJPA, items: List<ProcedureItem>) {
++    private fun syncExtraProcedures(account: AccountJPA, appointment: AppointmentJPA,
++                                    quotation: QuotationJPA, performed: List<ProcedureItem>) {
++        val planned = procedureItems.decode(appointment.plannedProceduresJson ?: quotation.proceduresJson)
++        fun identity(item: ProcedureItem): Any = item.procedureId ?: item.description.orEmpty()
++        val remaining = planned.groupingBy(::identity).eachCount().toMutableMap()
++        val extras = performed.filter { item ->
++            val key = identity(item)
++            val available = remaining.getOrDefault(key, 0)
++            if (available > 0) remaining[key] = available - 1
++            available == 0
++        }.groupingBy { Triple(it.procedureId, it.description!!, it.value!!.setScale(2)) }.eachCount().toMutableMap()
++        val previous = account.procedures.filter { it.extraAppointmentId == appointment.id }
++        for (row in previous) {
++            val quantity = extras.remove(Triple(row.procedureId, row.description, row.unitValue))
++            if (quantity == null) account.procedures.remove(row) else row.quantity = quantity
++        }
++        for ((key, quantity) in extras) {
++            account.procedures.add(AccountProcedureJPA().also {
++                it.account = account
++                it.extraAppointmentId = appointment.id
++                it.procedureId = key.first
++                it.description = key.second
++                it.unitValue = key.third
++                it.quantity = quantity
++            })
++        }
++    }
++
++    private fun create(appointment: AppointmentJPA, items: List<ProcedureItem>): AccountJPA {
+         val account = AccountJPA()
+         account.quotation = appointment.quotation
+         account.appointment = appointment
+@@ -186,6 +217,7 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+         }
+         em.persist(account)
+         em.flush()
++        return account
+     }
+     private fun payment(account: AccountJPA, number: Int, dueDate: LocalDate, value: BigDecimal) = AccountPaymentJPA().also {
+         it.account = account
+@@ -227,7 +259,9 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+             overdueValue = if (account.status != "FATURADO") BigDecimal.ZERO.setScale(2) else sum(overdue(account, today)),
+             procedures = (account.quotation ?: account.appointment.quotation)?.let { quotation ->
+                 procedureItems.decode(quotation.proceduresJson).groupBy { Triple(it.procedureId, it.description!!, it.value!!) }
+-                    .entries.mapIndexed { index, (item, rows) -> ApiAccountProcedure(index.toLong() + 1, item.first, item.second, rows.size, item.third) }
++                    .entries.mapIndexed { index, (item, rows) -> ApiAccountProcedure(index.toLong() + 1, item.first, item.second, rows.size, item.third) } + account.procedures.filter { it.extraAppointmentId != null }.map {
++                        ApiAccountProcedure(-it.id, it.procedureId, it.description, it.quantity, it.unitValue)
++                    }
+             } ?: account.procedures.map { ApiAccountProcedure(it.id, it.procedureId, it.description, it.quantity, it.unitValue) },
+             payments = account.payments.sortedBy { it.installmentNumber }.map {
+                 ApiAccountPayment(it.id, it.installmentNumber, it.dueDate, it.value, it.status, it.paidAt)

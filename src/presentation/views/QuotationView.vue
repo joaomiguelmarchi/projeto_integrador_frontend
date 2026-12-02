@@ -139,10 +139,10 @@
         <fieldset :disabled="busy" class="app-dialog-body app-dialog-section border-0 min-w-0">
             <AppDetailSummary :label="'Orçamento ' + currentQuotation.code" :title="currentQuotation.patientName" icon="pi-file" :status="currentQuotation.status" :items="[
                 { label: 'CPF', value: currentQuotation.patientCpf },
+                { label: 'Data de geração', value: formatDate(currentQuotation.generationDate) },
                 { label: 'Valor total', value: formatCurrency(currentQuotation.totalValue) }
             ]" />
             <template v-if="originalStatus === 'Aprovado'">
-                <p>Data de geração: {{ formatDate(currentQuotation.generationDate) }}</p>
                 <DataTable :value="currentQuotation.procedures" stripedRows scrollable>
                     <Column field="procedureIdText" header="Código" />
                     <Column field="description" header="Procedimento" />
@@ -420,7 +420,7 @@ const QuotationGeneralFields = defineComponent({
                             }),
                             h(Button, { label: 'Recalcular pelos itens', size: 'small', text: true,
                                 disabled: !currentQuotation.value.procedures.length,
-                                onClick: () => { totalMode.value = 'automatic'; updateQuotationTotalFromProcedures(); }
+                                onClick: resetProcedurePrices
                             }),
                         ]),
                         h('div', { class: 'app-field col-span-12 md:col-span-6' }, [
@@ -709,6 +709,16 @@ const getEmptyQuotationProcedure = (): QuotationProcedure => ({
     classification: ''
 });
 
+const resetProcedurePrices = () => {
+    for (const item of currentQuotation.value.procedures) {
+        if (item.procedureId == null) continue;
+        const procedure = registeredProcedures.value.find(option => option.id === item.procedureId);
+        if (procedure) item.value = procedure.value;
+    }
+    totalMode.value = 'automatic';
+    updateQuotationTotalFromProcedures();
+};
+
 const updateQuotationTotalFromProcedures = () => {
     if (totalMode.value === 'automatic') {
         currentQuotation.value.totalValue = currentQuotation.value.procedures.reduce((acc, item) => acc + Math.round((item.value ?? 0) * 100), 0) / 100;
@@ -881,23 +891,22 @@ const createQuotationPdfBlob = (quotation: Quotation) => {
     const text = (value: string, x: number, baseline: number, size = 10, font = 'F1') => {
         lines.push(`BT /${font} ${size} Tf ${x} ${baseline} Td (${sanitizePdfText(value)}) Tj ET`);
     };
-    const band = (bottom: number, height: number, color: string) => {
-        lines.push(`q ${color} rg 42 ${bottom} 511 ${height} re f Q`);
+    const drawRow = (labels: string[], value: string, size = 9, font = 'F1') => {
+        const height = labels.length * 13 + 9;
+        const bottom = y - height;
+        lines.push(`q 0 G 0.6 w 42 ${bottom} 511 ${height} re 426 ${bottom} m 426 ${y} l S Q`);
+        labels.forEach((label, i) => text(label, 50, y - 15 - i * 13, size, font));
+        text(value, 434, y - 15, size, font);
+        y = bottom;
     };
     const header = () => {
-        lines = ['0.20 0.15 0.17 rg'];
+        lines = ['0 g'];
         lines.push('q 480 0 0 98.17 57.5 720 cm /Logo Do Q');
         text('Orçamento', 42, 692, 20, 'F2');
         text(`Página ${pages.length + 1}`, 490, 30, 9);
         y = 665;
     };
-    const tableHeader = () => {
-        band(y - 9, 24, '0.88 0.79 0.81');
-        text('Procedimento', 50, y, 9, 'F2');
-        text('Classificação', 315, y, 9, 'F2');
-        text('Valor', 438, y, 9, 'F2');
-        y -= 30;
-    };
+    const tableHeader = () => drawRow(['Procedimento'], 'Valor', 10, 'F2');
     const nextPage = () => {
         pages.push(lines.join('\n'));
         header();
@@ -915,37 +924,26 @@ const createQuotationPdfBlob = (quotation: Quotation) => {
     text('Data de geração: ' + (formatDate(quotation.generationDate) || '-'), 42, y);
     y -= 38;
     tableHeader();
-    quotation.procedures.forEach((item, index) => {
-        const description = wrapPdfText(item.description || '-', 32);
-        const classification = wrapPdfText(item.classification || '-', 14);
-        const count = Math.max(description.length, classification.length);
-        if (y - count * 13 < 50 && count < 40) nextPage();
-        for (let line = 0; line < count; line++) {
-            if (y < 55) nextPage();
-            if (index % 2 === 0) band(y - 4, 13, '0.98 0.96 0.96');
-            if (line === 0) {
-                text(formatCurrency(item.value || 0), 438, y, 9);
-            }
-            text(description[line] || '', 50, y, 9);
-            text(classification[line] || '', 315, y, 9);
-            y -= 13;
+    for (const item of quotation.procedures) {
+        const description = wrapPdfText(item.description || '-', 40);
+        const height = description.length * 13 + 9;
+        if (height <= 590 && y - height < 50) nextPage();
+        let offset = 0;
+        while (offset < description.length) {
+            if (y < 72) nextPage();
+            const capacity = Math.floor((y - 50 - 9) / 13);
+            const chunk = description.slice(offset, offset + capacity);
+            drawRow(chunk, offset === 0 ? formatCurrency(item.value || 0) : '');
+            offset += chunk.length;
         }
-        y -= 8;
-    });
-    if (!quotation.procedures.length) {
-        text('Nenhum procedimento adicionado.', 50, y);
-        y -= 20;
     }
-    if (y < 180) { pages.push(lines.join('\n')); header(); }
-    band(y - 30, 32, '0.92 0.85 0.86');
-    text('Total do orçamento', 50, y - 18, 12, 'F2');
-    text(formatCurrency(quotation.totalValue), 412, y - 18, 12, 'F2');
+    if (!quotation.procedures.length) drawRow(['Nenhum procedimento adicionado.'], '');
+    if (y < 96) nextPage();
+    drawRow(['Total do orçamento'], formatCurrency(quotation.totalValue), 10, 'F2');
     const issueDate = new Date(quotation.generationDate + 'T12:00:00Z');
     const dateLabel = Number.isNaN(issueDate.getTime()) ? '____ de ______________ de ______' :
         issueDate.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-    text(`Gaspar, ${dateLabel}.`, 50, y - 58, 11);
-    lines.push(`q 0.5 G 0.6 w 168 ${y - 107} m 427 ${y - 107} l S Q`);
-    text('Assinatura', 274, y - 122, 10);
+    text(`Gaspar, ${dateLabel}.`, 42, y - 24, 11);
     pages.push(lines.join('\n'));
 
     const pageCount = pages.length;

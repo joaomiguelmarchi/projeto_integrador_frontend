@@ -1,7 +1,7 @@
 <template>
   <div :class="containerClass">
-    <img :src="logoUrl" alt="SMILEHUB Logo" :class="logoClass">
-    <span :class="textClass">SMILEHUB</span>
+    <img :src="logoUrl" alt="" :class="logoClass">
+    <span :class="textClass">Fluxodonto</span>
   </div>
 </template>
 

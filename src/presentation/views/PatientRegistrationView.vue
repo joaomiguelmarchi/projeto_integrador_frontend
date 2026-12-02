@@ -238,14 +238,12 @@ const PatientFormFields = defineComponent({
             birthDate: props.submitted && !props.patient.birthDate,
             gender: props.submitted && !props.patient.gender,
             address: props.submitted && !props.patient.address,
-            addressNumber: props.submitted && !props.patient.addressNumber,
             city: props.submitted && !props.patient.city?.trim(),
-            email: props.submitted && !props.patient.email
         }));
         const invalid = computed(() => ({
             cpf: required.value.cpf || !!patientValidationErrors.value.cpf,
             zipCode: !!patientValidationErrors.value.zipCode,
-            email: required.value.email || !!patientValidationErrors.value.email
+            email: !!patientValidationErrors.value.email
         }));
 
         const label = (id: string, text: string, required = false) => h('label', { for: `${props.prefix}-${id}`, class: 'app-field-label' }, [
@@ -343,9 +341,8 @@ const PatientFormFields = defineComponent({
                 id: `${props.prefix}-address-number`,
                 modelValue: props.patient.addressNumber,
                 'onUpdate:modelValue': (value: string) => props.patient.addressNumber = value,
-                invalid: required.value.addressNumber,
                 class: 'w-full'
-            }), required.value.addressNumber ? 'O número é obrigatório.' : '', true),
+            })),
             field('city', 'Cidade', h(InputText, {
                 id: `${props.prefix}-city`,
                 modelValue: props.patient.city,
@@ -381,7 +378,7 @@ const PatientFormFields = defineComponent({
                 class: 'w-full'
             })),
             h('div', { class: 'app-field col-span-12 md:col-span-6' }, [
-                label('email', 'E-mail', true),
+                label('email', 'E-mail'),
                 h(InputText, {
                     id: `${props.prefix}-email`,
                     type: 'email',
@@ -394,8 +391,8 @@ const PatientFormFields = defineComponent({
                     invalid: invalid.value.email,
                     class: 'w-full'
                 }),
-                required.value.email || patientValidationErrors.value.email
-                    ? h('small', { class: 'app-field-error' }, required.value.email ? 'O e-mail é obrigatório.' : patientValidationErrors.value.email)
+                patientValidationErrors.value.email
+                    ? h('small', { class: 'app-field-error' }, patientValidationErrors.value.email)
                     : null
             ]),
             h('div', { class: 'app-field col-span-12 md:col-span-6' }, [
@@ -618,12 +615,10 @@ const updatePatientInList = (patient: ApiPatient, fallback?: Patient) => {
 const isPatientValid = (patient: Patient) => {
     return !!(
         patient.name?.trim() &&
-        patient.email?.trim() &&
         patient.birthDate &&
         patient.gender &&
         patient.cpf?.trim() &&
         patient.address?.trim() &&
-        patient.addressNumber?.trim() &&
         patient.city?.trim()
     );
 };

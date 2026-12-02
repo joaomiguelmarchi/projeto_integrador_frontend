@@ -36,7 +36,17 @@ function unwrap<T>(response: { data: Envelope<T> }): T {
   }
   return response.data.data;
 }
+export interface ClinicalHistoryEntry {
+  appointment: ApiAppointment;
+  description: string;
+}
 export const AppointmentService = {
+  async clinicalHistory(patientId: number, signal?: AbortSignal) {
+    return unwrap(await api.get<Envelope<ClinicalHistoryEntry[]>>(`/appointment/patient/${patientId}/clinical-history`, { signal }));
+  },
+  async saveClinicalDescription(patientId: number, id: number, description: string, previous: string) {
+    return unwrap(await api.patch<Envelope<string>>(`/appointment/patient/${patientId}/clinical-history/${id}`, { description, previous }));
+  },
   async list(start: string, end: string, signal?: AbortSignal) {
     return unwrap(await api.get<Envelope<ApiAppointment[]>>('/appointment/list', { params: { start, end }, signal }));
   },

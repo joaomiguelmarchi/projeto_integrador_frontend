@@ -11,7 +11,7 @@ import 'primeicons/primeicons.css';
 import Tooltip from 'primevue/tooltip';
 import ToastService from 'primevue/toastservice';
 
-const SmileHubPreset = definePreset(Aura, {
+const FluxodontoPreset = definePreset(Aura, {
     semantic: {
         primary: {
             25: '#fbab3c', 50: '#e6effa', 100: '#dbeafe', 200: '#bfdbfe', 300: '#93c5fd', 400: '#60a5fa',
@@ -55,7 +55,7 @@ app.use(PrimeVue, {
         aria: { close: 'Fechar', firstPageLabel: 'Primeira página', lastPageLabel: 'Última página', nextPageLabel: 'Próxima página', prevPageLabel: 'Página anterior', rowsPerPageLabel: 'Registros por página', selectRow: 'Selecionar registro', unselectRow: 'Desmarcar registro' }
     },
     theme: {
-        preset: SmileHubPreset,
+        preset: FluxodontoPreset,
         options: {
             darkModeSelector: 'none',
             cssLayer: false
