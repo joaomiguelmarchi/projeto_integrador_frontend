@@ -66,8 +66,8 @@ export const AppointmentService = {
   async cancel(id: string) {
     return unwrap(await api.delete<Envelope<boolean>>(`/appointment/delete/${id}`));
   },
-  async status(id: string, status: ApiAppointmentStatus) {
-    return unwrap(await api.patch<Envelope<ApiAppointment>>(`/appointment/${id}/status`, { status }));
+  async status(id: string, status: ApiAppointmentStatus, adjustment?: { adjustmentConfirmation: string; extraDueDate?: string }) {
+    return unwrap(await api.patch<Envelope<ApiAppointment>>(`/appointment/${id}/status`, { status, ...adjustment }));
   },
   async schedule(id: string, start: string, end: string) {
     return unwrap(await api.patch<Envelope<ApiAppointment>>(`/appointment/${id}/schedule`, { start, end }));

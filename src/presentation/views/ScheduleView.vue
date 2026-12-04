@@ -61,6 +61,34 @@
         </div>
         <template #footer><Button label="Voltar" text :disabled="mutationPending" @click="appointmentToDelete = null" /><Button label="Cancelar atendimento" icon="pi pi-trash" severity="danger" :loading="mutationPending" :disabled="mutationPending" @click="deleteSelectedAppointment" /></template>
     </Dialog>
+    <Dialog :visible="!!billingAdjustment" @update:visible="visible => { if (!visible) billingAdjustment = null; }"
+        modal :draggable="false" :closable="!mutationPending" :closeOnEscape="!mutationPending"
+        header="Confirmar ajuste no faturamento" class="app-dialog" :style="{ width: '640px', maxWidth: '95vw' }">
+        <div v-if="billingAdjustment" class="app-dialog-body app-dialog-section">
+            <template v-if="adjustmentSummary">
+                <AppDetailSection :title="adjustmentSummary.account" icon="pi-receipt">
+                    <p class="app-field-label">Procedimentos adicionais</p>
+                    <p class="mt-1 break-words">{{ adjustmentSummary.items }}</p>
+                    <dl class="mt-4 grid grid-cols-1 gap-4 border-t border-[var(--p-surface-200)] pt-3 sm:grid-cols-2">
+                        <div><dt class="app-field-label">Acréscimo</dt><dd class="font-semibold">{{ adjustmentSummary.increase }}</dd></div>
+                        <div><dt class="app-field-label">Novo total da conta</dt><dd class="text-lg font-bold">{{ adjustmentSummary.total }}</dd></div>
+                    </dl>
+                </AppDetailSection>
+                <p class="text-sm leading-relaxed">{{ adjustmentSummary.impact }}</p>
+            </template>
+            <p v-else class="break-words leading-relaxed">{{ billingAdjustment.message }}</p>
+            <div v-if="billingAdjustment.requiresDate" class="app-field">
+                <label for="extra-due-date" class="app-field-label">Vencimento da parcela adicional<span class="app-required-mark">*</span></label>
+                <InputText id="extra-due-date" type="date" v-model="extraDueDate" class="w-full sm:max-w-56" required />
+            </div>
+        </div>
+        <template #footer>
+            <Button label="Voltar" text :disabled="mutationPending" @click="billingAdjustment = null" />
+            <Button label="Confirmar ajuste e realizar atendimento" :loading="mutationPending"
+                :disabled="mutationPending || (billingAdjustment?.requiresDate && !extraDueDate)"
+                @click="updateSelectedAppointmentStatus('Realizado', true)" />
+        </template>
+    </Dialog>
     <ContextMenu ref="cm" :model="menuItems" class="!rounded-xl !shadow-lg !border-[var(--p-surface-100)]" />
 
     <Dialog :draggable="false" v-model:visible="appointmentDialogVisible" :style="{ width: '1180px' }" :header="appointmentDialogTitle" :modal="true" :closable="!saving" :closeOnEscape="!saving" class="app-dialog p-fluid">
@@ -741,16 +769,38 @@ const getStatusMenuIcon = (status: AppointmentStatus) => {
     }
 };
 
-const updateSelectedAppointmentStatus = async (status: AppointmentStatus) => {
-    const selected = contextMenuSelection.value;
+const billingAdjustment = ref<{ appointment: Appointment; message: string; requiresDate: boolean } | null>(null);
+const adjustmentSummary = computed(() => {
+    // A API usa a mensagem original como confirmação. Extraímos os campos só para exibição.
+    const preview = /^(Conta #\d+)\s*•\s*([\s\S]+)\. Acréscimo de (R\$ [\d.,]+)\. Novo total: (R\$ [\d.,]+)\. ([\s\S]+)$/;
+    const match = billingAdjustment.value?.message.match(preview);
+    if (!match?.[1]) return null;
+    const [, account, items, increase, total, impact] = match;
+    return { account, items, increase, total, impact };
+});
+const extraDueDate = ref('');
+const updateSelectedAppointmentStatus = async (status: AppointmentStatus, confirmAdjustment = false) => {
+    const adjustment = confirmAdjustment ? billingAdjustment.value : null;
+    const selected = adjustment?.appointment ?? contextMenuSelection.value;
     if (!selected || mutationPending.value || saving.value) return;
     mutationPending.value = true;
     try {
-        const item = await AppointmentService.status(selected.id, apiStatuses[status]);
+        const item = await AppointmentService.status(selected.id, apiStatuses[status], adjustment ? {
+            adjustmentConfirmation: adjustment.message, extraDueDate: adjustment.requiresDate ? extraDueDate.value : undefined
+        } : undefined);
+        billingAdjustment.value = null;
         if (currentAppointment.value.id === selected.id) closeAppointmentDialog();
         await afterMutation(status === 'Realizado' ? 'Atendimento realizado. Consulte a conta no Faturamento.' : 'Status atualizado.', item);
-    } catch (error) { await handleMutationError(error); }
-    finally { mutationPending.value = false; contextMenuSelection.value = null; }
+    } catch (error) {
+        const issue = axios.isAxiosError(error) ? error.response?.data?.error : null;
+        if (status === 'Realizado' && ['EXTRA_CONFIRMATION_REQUIRED', 'EXTRA_DUE_DATE_REQUIRED'].includes(issue?.code)) {
+            billingAdjustment.value = { appointment: selected, message: issue.message, requiresDate: issue.code === 'EXTRA_DUE_DATE_REQUIRED' };
+            extraDueDate.value = '';
+        } else {
+            billingAdjustment.value = null;
+            await handleMutationError(error);
+        }
+    } finally { mutationPending.value = false; contextMenuSelection.value = null; }
 };
 const deleteSelectedAppointment = async () => {
     const selected = appointmentToDelete.value ?? contextMenuSelection.value;
