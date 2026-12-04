@@ -29,7 +29,7 @@ function harness(handler) {
   const deps = { ...vue, findAppointmentConflict: validationExports.findAppointmentConflict, onMounted: () => {}, onBeforeUnmount: () => {}, axios, PatientService: patientExports.PatientService, AppointmentService: exports.AppointmentService, useToast: () => ({ add: m => messages.push(m) }), getApiErrorMessage: e => e.message,
     classicThemePlugin: {}, dayGridPlugin: {}, timeGridPlugin: {}, interactionPlugin: {}, listPlugin: {}, ptBrLocale: {},
   };
-  const exposed = 'loadPatients,searchPatients,patientSuggestions,patientsLoading,patientsError,openAddDialog,fromApi,toApi,currentAppointment,selectedPatient,saveAppointment,appointmentDialogVisible,dialogMode,syncSelectedPatient,applyPatientToAppointment,applyProcedureToRow,updateAppointmentSchedule,appointments,calendarOptions,loadAppointments,loadError,loading,contextMenuSelection,deleteSelectedAppointment,updateSelectedAppointmentStatus,dateToInputValue';
+  const exposed = 'loadPatients,searchPatients,patientSuggestions,patientsLoading,patientsError,openAddDialog,fromApi,toApi,currentAppointment,selectedPatient,saveAppointment,appointmentDialogVisible,dialogMode,syncSelectedPatient,applyPatientToAppointment,applyProcedureToRow,updateAppointmentSchedule,appointments,calendarOptions,loadAppointments,loadError,loading,contextMenuSelection,billingAdjustment,extraDueDate,deleteSelectedAppointment,updateSelectedAppointmentStatus,dateToInputValue';
   const setup = new Function(...Object.keys(deps), ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + `\nreturn {${exposed}};`)(...Object.values(deps));
   return { ...setup, calls, messages };
 }
@@ -206,3 +206,27 @@ test('successful save followed by failed list reload reports saved and never ret
   assert.equal(h.appointmentDialogVisible.value, false);
   assert.equal(h.messages.some(m => m.severity === 'warn'), true);
 });
+
+for (const requiresDate of [false, true]) {
+  test('extra charge requires confirmation before completion, new installment: ' + requiresDate, async () => {
+    const message = 'Conta #1. Acréscimo de R$ 80,00.';
+    const h = harness((config, body) => {
+      if (config.method === 'get') return [];
+      if (!body.adjustmentConfirmation) {
+        const code = requiresDate ? 'EXTRA_DUE_DATE_REQUIRED' : 'EXTRA_CONFIRMATION_REQUIRED';
+        throw new axios.AxiosError(message, undefined, config, undefined, { status: 409, data: { error: { code, message } } });
+      }
+      return { ...fixture(), status: 'REALIZADO' };
+    });
+    h.contextMenuSelection.value = h.fromApi(fixture());
+    await h.updateSelectedAppointmentStatus('Realizado');
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.billingAdjustment.value.requiresDate, requiresDate);
+    assert.equal(h.billingAdjustment.value.message, message);
+    if (requiresDate) h.extraDueDate.value = '2027-01-05';
+    await h.updateSelectedAppointmentStatus('Realizado', true);
+    assert.deepEqual(h.calls[1].body, { status: 'REALIZADO', adjustmentConfirmation: message,
+      ...(requiresDate ? { extraDueDate: '2027-01-05' } : {}) });
+    assert.equal(h.billingAdjustment.value, null);
+  });
+}

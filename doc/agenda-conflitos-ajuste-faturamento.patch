@@ -1,0 +1,129 @@
+diff --git a/src/main/kotlin/org/pi/model/ClinicalDtos.kt b/src/main/kotlin/org/pi/model/ClinicalDtos.kt
+index cc81c51..9cc363e 100644
+--- a/src/main/kotlin/org/pi/model/ClinicalDtos.kt
++++ b/src/main/kotlin/org/pi/model/ClinicalDtos.kt
+@@ -25,5 +25,5 @@ class Quotation(
+     /** Somente leitura: atendimento ativo (não cancelado) gerado a partir do orçamento. */
+     var appointmentId: Int? = null,
+ )
+-class StatusChange(var status: String? = null)
++class StatusChange(var status: String? = null, var adjustmentConfirmation: String? = null, var extraDueDate: java.time.LocalDate? = null)
+ class ScheduleChange(var start: LocalDateTime? = null, var end: LocalDateTime? = null)
+diff --git a/src/main/kotlin/org/pi/repository/AppointmentJpa.kt b/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
+index 7bdb7f9..660c1e0 100644
+--- a/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
++++ b/src/main/kotlin/org/pi/repository/AppointmentJpa.kt
+@@ -5,6 +5,12 @@ import jakarta.enterprise.context.ApplicationScoped
+ import jakarta.persistence.*
+ import java.time.LocalDateTime
+ 
++@Entity
++@Table(name = "agenda_lock")
++class AgendaLock {
++    @Id var id: Int = 1
++}
++
+ @Entity
+ @Table(name = "appointment")
+ class AppointmentJPA {
+diff --git a/src/main/kotlin/org/pi/repository/AppointmentRepository.kt b/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
+index 78132ae..dbc6bdb 100644
+--- a/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
++++ b/src/main/kotlin/org/pi/repository/AppointmentRepository.kt
+@@ -93,7 +93,7 @@ class AppointmentRepository(
+         val entity = entity(id)
+         entity.statusCode = statusCode(body.status)
+         checkConflict(entity)
+-        accounts.sync(entity, snapshot(entity))
++        accounts.sync(entity, snapshot(entity), body.adjustmentConfirmation, body.extraDueDate)
+         return dto(entity)
+     }
+     @Transactional
+@@ -131,6 +131,7 @@ class AppointmentRepository(
+         entity.proceduresJson = items.encode(snapshot)
+         entity.plannedProceduresJson = entity.proceduresJson
+         validateDates(entity)
++        checkConflict(entity)
+         appointments.persistAndFlush(entity)
+         return dto(entity)
+     }
+@@ -170,15 +171,17 @@ class AppointmentRepository(
+         checkConflict(entity)
+     }
+     private fun checkConflict(entity: AppointmentJPA) {
+-        val professional = entity.professional ?: return
+-        // Serialize reservations for the same professional, including concurrent requests.
+-        users.findById(professional.id, LockModeType.PESSIMISTIC_WRITE)
+         if (entity.statusCode == 2) return
+-        val collision = appointments.find("professional.id = ?1 and statusCode <> 2", professional.id)
+-            .list<AppointmentJPA>().any {
+-                it.id != entity.id && it.start.isBefore(effectiveEnd(entity)) && effectiveEnd(it).isAfter(entity.start)
+-            }
+-        if (collision) conflict("Profissional já possui atendimento nesse horário.")
++        // Serialize reservations even when the clinic calendar has no appointments yet.
++        em.createNativeQuery("insert into agenda_lock (id) values (1) on duplicate key update id = 1").executeUpdate()
++        val overlaps = em.createQuery(
++            "from AppointmentJPA a where a.id <> :id and a.statusCode <> 2 and a.start < :end " +
++                "and (a.end > :start or (a.end is null and a.start > :legacyStart))",
++            AppointmentJPA::class.java
++        ).setParameter("id", entity.id).setParameter("start", entity.start)
++            .setParameter("end", effectiveEnd(entity)).setParameter("legacyStart", entity.start.minusHours(1))
++            .setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(1).resultList
++        if (overlaps.isNotEmpty()) conflict("Já existe um atendimento neste horário.")
+     }
+     private fun snapshot(entity: AppointmentJPA): List<ProcedureItem> =
+         if (entity.proceduresJson != null) items.decode(entity.proceduresJson)
+diff --git a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+index e889951..1419291 100644
+--- a/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
++++ b/src/main/kotlin/org/pi/usecase/AccountUseCase.kt
+@@ -129,7 +129,7 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+     }
+ 
+     /** Keeps the account in sync with the appointment status; called inside the appointment's transaction. */
+-    fun sync(appointment: AppointmentJPA, items: List<ProcedureItem>) {
++    fun sync(appointment: AppointmentJPA, items: List<ProcedureItem>, confirmation: String? = null, extraDueDate: LocalDate? = null) {
+         if (appointment.statusCode != 4) {
+             if (appointment.quotation == null && appointment.statusCode == 2) {
+                 em.createQuery("from AccountJPA where appointment.id = :id and quotation is null and status = 'PENDENTE'", AccountJPA::class.java)
+@@ -152,14 +152,39 @@ class AccountUseCase(private val em: EntityManager, private val procedureItems:
+                 .setParameter("origin", "Agendamento gerado a partir do orçamento #%07d.".format(quotation.id))
+                 .setParameter("id", quotation.id).setLockMode(LockModeType.PESSIMISTIC_WRITE).resultList
+             val account = if (existing.isEmpty()) create(appointment, items)
+-                else existing.firstOrNull { it.status == "PENDENTE" } ?: return
++                else existing.firstOrNull { it.status != "INATIVO" } ?: return
++            val before = total(account)
+             syncExtraProcedures(account, appointment, quotation, items)
++            if (account.status == "FATURADO") {
++                adjustInstallment(account, appointment.id, total(account) - before, confirmation, extraDueDate)
++            }
+             return
+         } else if (em.createQuery("select count(a) from AccountJPA a where a.appointment.id = :id", Long::class.javaObjectType)
+             .setParameter("id", appointment.id).singleResult > 0) return
+         create(appointment, items)
+     }
+ 
++    private fun adjustInstallment(account: AccountJPA, appointmentId: Int, difference: BigDecimal,
++                                  confirmation: String?, extraDueDate: LocalDate?) {
++        if (difference.signum() == 0) return
++        if (difference.signum() < 0) invalidStatus("A redução de uma cobrança já faturada exige revisão financeira.")
++        val pending = account.payments.filter { it.status == "PENDENTE" }.maxByOrNull { it.installmentNumber }
++        fun amount(value: BigDecimal) = "R$ " + value.setScale(2).toPlainString().replace('.', ',')
++        val items = account.procedures.filter { it.extraAppointmentId == appointmentId }
++            .joinToString(", ") { "${it.quantity} × ${it.description}" }
++        val impact = if (pending == null) "Será criada uma parcela adicional. Escolha o vencimento."
++            else "A parcela ${pending.installmentNumber}, com vencimento em ${pending.dueDate}, passará de ${amount(pending.value)} para ${amount(pending.value + difference)}."
++        val preview = "Conta #${account.id} • $items. Acréscimo de ${amount(difference)}. Novo total: ${amount(total(account))}. $impact"
++        if (confirmation != preview) throw ApiException(409,
++            if (pending == null) "EXTRA_DUE_DATE_REQUIRED" else "EXTRA_CONFIRMATION_REQUIRED", preview)
++        if (pending != null) pending.value += difference
++        else {
++            val date = extraDueDate ?: invalid("Informe o vencimento da parcela adicional.")
++            val next = (account.payments.maxOfOrNull { it.installmentNumber } ?: 0) + 1
++            account.payments.add(payment(account, next, date, difference))
++        }
++    }
++
+     private fun syncExtraProcedures(account: AccountJPA, appointment: AppointmentJPA,
+                                     quotation: QuotationJPA, performed: List<ProcedureItem>) {
+         val planned = procedureItems.decode(appointment.plannedProceduresJson ?: quotation.proceduresJson)
