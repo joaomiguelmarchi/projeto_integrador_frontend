@@ -431,7 +431,7 @@ const permanentlyDelete = async () => {
     if (!target?.id || target.status !== 'Inativo' || permanentlyDeleting.value) return;
     permanentlyDeleting.value = true;
     try {
-        const deleted = await ProcedureService.delete(target.id);
+        const deleted = await ProcedureService.permanentlyDelete(target.id);
         if (deleted !== true) throw new Error('O servidor não confirmou a exclusão do registro.');
         procedures.value = procedures.value.filter(item => item.id !== target.id);
         if (selectedProcedure.value?.id === target.id) selectedProcedure.value = null;

@@ -67,8 +67,8 @@ export const ProcedureService = {
     return unwrapResponse(response.data);
   },
 
-  async delete(id: number) {
-    const response = await api.delete<DefaultResponse<boolean>>(`/procedure/delete/${id}`);
+  async permanentlyDelete(id: number) {
+    const response = await api.delete<DefaultResponse<boolean>>(`/procedure/permanent/${id}`);
     return unwrapResponse(response.data);
   }
 };
