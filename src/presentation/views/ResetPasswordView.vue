@@ -84,7 +84,7 @@ import Message from 'primevue/message'
 import IconField from 'primevue/iconfield'
 import InputIcon from 'primevue/inputicon'
 import AppBrand from '../components/AppBrand.vue'
-// import { AuthService } from '../../infrastructure/services/AuthService'
+import { AuthService } from '../../infrastructure/services/AuthService'
 
 const password = ref('')
 const confirmPassword = ref('')
@@ -103,12 +103,11 @@ const globalSuccess = ref('')
 
 // --- RECOVERY VALIDATION TOKEN ---
 onMounted(() => {
-  // Captura o token passado na URL (Ex: /redefinir-senha?token=xyz123)
   const queryToken = route.query.token
-  if (queryToken) {
-    token.value = queryToken.toString()
+  if (typeof queryToken === 'string' && queryToken.trim()) {
+    token.value = queryToken
   } else {
-    //globalError.value = 'Token de redefinição inválido ou ausente. Solicite um novo link.'
+    globalError.value = 'Token de redefinição inválido ou ausente. Solicite um novo link.'
   }
 })
 
@@ -142,18 +141,15 @@ const validateForm = () => {
 
 // --- SUBMISSÃO ---
 const handleResetPassword = async () => {
+  if (loading.value || globalSuccess.value) return
   globalError.value = ''
-  globalSuccess.value = ''
   
   if (!validateForm()) return
 
   loading.value = true
 
   try {
-    // const result = await AuthService.resetPassword(token.value, password.value)
-    
-    // Simulando uma requisição com sucesso temporariamente:
-    await new Promise(resolve => setTimeout(resolve, 1500))
+    await AuthService.resetPassword(token.value, password.value)
     
     globalSuccess.value = 'Sua senha foi alterada com sucesso! Redirecionando para a tela de login...'
     

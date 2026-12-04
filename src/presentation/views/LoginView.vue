@@ -210,17 +210,18 @@ const closeForgotDialog = () => {
 const sendRecoveryEmail = async () => {
   recoverySubmitted.value = true;
 
-  if (!recoveryEmail.value) return;
+  const email = recoveryEmail.value.trim();
+  if (recoveryLoading.value || !email) return;
 
   recoveryLoading.value = true;
 
   try {
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await AuthService.requestPasswordRecovery(email);
     closeForgotDialog();
     toast.add({
       severity: 'success',
-      summary: 'E-mail enviado',
-      detail: 'As instruções de recuperação foram enviadas para seu e-mail.',
+      summary: 'Solicitação recebida',
+      detail: 'Se houver uma conta com esse e-mail, você receberá as instruções de recuperação.',
       life: 5000
     });
   } catch (error: unknown) {

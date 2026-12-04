@@ -17,6 +17,16 @@ const getErrorMessage = (error: any) => {
 };
 
 export const AuthService = {
+  async requestPasswordRecovery(email: string) {
+    const response = await api.post('/user/password-recovery/request', { email });
+    if (response.data?.error) throw new Error('Não foi possível solicitar a recuperação de senha.');
+  },
+
+  async resetPassword(token: string, password: string) {
+    const response = await api.post('/user/password-recovery/reset', { token, password });
+    if (response.data?.error) throw new Error('Não foi possível redefinir a senha.');
+  },
+
   async login(email: string, senha: string) {
     try {
       if (revoking) await revoking;
